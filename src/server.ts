@@ -22,6 +22,7 @@ import { type Motion, PenMotion, Plan } from "./planning.js";
 import { SerialPortSerialPort } from "./serialport-serialport.js";
 import * as _self from "./server.js"; // use self-import for test mocking
 import { formatDuration } from "./util.js";
+import { acquirePlotWakeLock } from "./plot-wake-lock.js";
 
 type Com = string;
 
@@ -71,7 +72,11 @@ export async function startServer(
   let motionIdx: number | null = null;
   let currentPlan: Plan | null = null;
   let plotting = false;
+  let executingMotions = false;
+  let activePlotId: string | undefined;
   let controller: AbortController | null = null;
+  // In-memory receipts survive browser/WebSocket reconnects, not server restarts.
+  const receipts = new Map<string, { status: "running" | "finished" | "cancelled" | "failed"; reason?: string }>();
 
   wss.on("connection", (ws) => {
     clients.push(ws);
@@ -103,7 +108,7 @@ export async function startServer(
 
     ws.send(JSON.stringify({ c: "pause", p: { paused: !!unpaused } }));
     if (motionIdx !== null) {
-      ws.send(JSON.stringify({ c: "progress", p: { motionIdx } }));
+      ws.send(JSON.stringify({ c: "progress", p: { motionIdx, plotId: activePlotId } }));
     }
     if (currentPlan !== null) {
       ws.send(JSON.stringify({ c: "plan", p: { motions: currentPlan.toTransferable() } }));
@@ -118,12 +123,33 @@ export async function startServer(
    * /plot POST endpoint. Receive a plan on the POST body, and execute it.
    */
   app.post("/plot", async (req: Request, res: Response) => {
+    const plotId = typeof req.query.plotId === "string" ? req.query.plotId : undefined;
+    if (plotId && (!/^[a-f0-9]{32}$/.test(plotId) || receipts.has(plotId))) {
+      res.status(409).send("Invalid or previously used plot ID");
+      return;
+    }
     if (plotting) {
       console.log("Received plot request, but a plot is already in progress!");
       res.status(400).send("Plot in progress");
       return;
     }
+    if (req.query.requireDevice === "1" && !ebb) {
+      res.status(409).send("Physical plotter required");
+      return;
+    }
+    const physicalDevice = ebb;
+    const requireDevice = req.query.requireDevice === "1";
     plotting = true;
+    activePlotId = plotId;
+    if (plotId) {
+      if (receipts.size >= 64) {
+        const oldest = receipts.keys().next().value;
+        if (oldest) receipts.delete(oldest);
+      }
+      receipts.set(plotId, { status: "running" });
+    }
+    let completion: "finished" | "cancelled" | "failed" | null = null;
+    let failureReason: string | undefined;
     controller = new AbortController();
     const { signal } = controller;
     try {
@@ -134,37 +160,56 @@ export async function startServer(
       res.status(200).end();
 
       const begin = Date.now();
-      let wakeLock: { release(): void } | null = null;
-
-      // The wake-lock module is macOS-only.
-      if (process.platform === "darwin") {
-        try {
-          // Dynamically import wake-lock only on macOS
-          const { WakeLock } = await import("wake-lock");
-          wakeLock = new WakeLock("saxi plotting");
-        } catch (_error) {
-          console.warn("Couldn't acquire wake lock. Ensure your machine does not sleep during plotting");
-        }
-      } else {
-        console.log("Wake lock not available on this platform. Ensure your machine does not sleep during plotting");
-      }
+      const wakeLock = await acquirePlotWakeLock();
       try {
-        const plotEbb = ebb ?? (await EBB.create(createMockSerialPort() as unknown as EBBPort));
-        await doPlot(createPlotter(plotEbb), plan, signal);
+        if (signal.aborted) {
+          completion = "cancelled";
+          return;
+        }
+        if (requireDevice && (!physicalDevice || ebb !== physicalDevice)) throw new Error("Physical plotter disconnected before start.");
+        const plotEbb = physicalDevice ?? (await EBB.create(createMockSerialPort() as unknown as EBBPort));
+        completion = await doPlot(createPlotter(plotEbb), plan, signal);
+        if (requireDevice && ebb !== physicalDevice) throw new Error("Physical plotter disconnected during the plot.");
         const end = Date.now();
-        console.log(`Plot took ${formatDuration((end - begin) / 1000)}`);
+        console.log(`Plot ${completion} after ${formatDuration((end - begin) / 1000)}${plotId ? ` (ID ${plotId})` : ""}`);
       } finally {
         if (wakeLock) {
-          wakeLock.release();
+          try {
+            await wakeLock.release();
+            console.log("Whiteaxe: sleep protection released.");
+          } catch (error) {
+            console.warn("Whiteaxe: sleep protection cleanup failed:", error);
+          }
         }
       }
+    } catch (error) {
+      completion = "failed";
+      failureReason = error instanceof Error ? error.message : String(error);
+      console.error("Plot failed:", failureReason);
+      if (!res.headersSent) res.status(500).send(failureReason);
     } finally {
       plotting = false;
+      activePlotId = undefined;
       controller = null;
+      motionIdx = null;
+      currentPlan = null;
+      unpaused = signalUnpause = null;
+      if (plotId && completion) receipts.set(plotId, { status: completion, reason: failureReason });
+      if (completion) broadcast({ c: completion, p: { plotId, reason: failureReason } });
     }
   });
 
-  app.get("/plot/status", (_req, res) => {
+  app.get("/plot/status", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    if (typeof req.query.plotId === "string") {
+      const receipt = receipts.get(req.query.plotId);
+      if (!receipt) {
+        res.status(404).json({ status: "unknown" });
+        return;
+      }
+      res.json({ plotId: req.query.plotId, ...receipt });
+      return;
+    }
     res.json({ plotting });
   });
 
@@ -173,7 +218,9 @@ export async function startServer(
       controller.abort();
       controller = null;
     }
-    ebb?.cancel();
+    // Do not cancel initialization or motor cleanup commands. The abort
+    // signal is checked at the next safe boundary before any drawing motion.
+    if (executingMotions) ebb?.cancel();
     if (unpaused) {
       signalUnpause?.();
       broadcast({ c: "pause", p: { paused: false } });
@@ -239,8 +286,8 @@ export async function startServer(
     };
   }
 
-  async function doPlot(plotter: Plotter, plan: Plan, signal: AbortSignal): Promise<void> {
-    const abortPromise = onceAbort(signal); // reuse abort promise
+  async function doPlot(plotter: Plotter, plan: Plan, signal: AbortSignal): Promise<"finished" | "cancelled"> {
+    if (signal.aborted) return "cancelled";
     unpaused = null;
     signalUnpause = null;
     motionIdx = 0;
@@ -250,8 +297,16 @@ export async function startServer(
 
     let penIsUp = true;
     try {
+      if (signal.aborted) {
+        await plotter.postCancel(firstPenMotion.initialPos);
+        return "cancelled";
+      }
+      executingMotions = true;
+      const abortPromise = onceAbort(signal); // attach only once prePlot is complete
+      // A cancellation can also arrive between motion awaits.
+      void abortPromise.catch(() => {});
       for (const motion of plan.motions) {
-        broadcast({ c: "progress", p: { motionIdx } });
+        broadcast({ c: "progress", p: { motionIdx, plotId: activePlotId } });
 
         await Promise.race([plotter.executeMotion(motion, [motionIdx, plan.motions.length]), abortPromise]);
 
@@ -267,15 +322,16 @@ export async function startServer(
         motionIdx += 1;
       }
 
-      broadcast({ c: "finished" });
+      return "finished";
     } catch (err) {
+      executingMotions = false;
       if (signal.aborted) {
         await plotter.postCancel(firstPenMotion.initialPos);
-        broadcast({ c: "cancelled" });
-        return;
+        return "cancelled";
       }
       throw err; // propagate real errors
     } finally {
+      executingMotions = false;
       motionIdx = null;
       currentPlan = null;
       await plotter.postPlot();

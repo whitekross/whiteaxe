@@ -4,6 +4,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vit
 import { AxidrawFast, plan } from "../planning.js";
 import { createMockSerialPort, mockSerialPortInstance } from "./mocks/serialport.js";
 
+const { acquire, release } = vi.hoisted(() => ({ acquire: vi.fn(), release: vi.fn(async () => {}) }));
+vi.mock("../plot-wake-lock.js", () => ({ acquirePlotWakeLock: acquire }));
+
 // Mock SerialPortSerialPort using shared implementation
 vi.mock("../serialport-serialport", () => ({
   SerialPortSerialPort: vi.fn(function SerialPortSerialPort() {
@@ -76,6 +79,9 @@ describe("Plot Endpoint Test Suite", () => {
   beforeEach(async () => {
     await waitForPlottingComplete(server);
     mockSerialPortInstance.clearCommands();
+    acquire.mockReset();
+    release.mockClear();
+    acquire.mockResolvedValue({ release });
   });
 
   describe("Basic Plot Operations", () => {
@@ -88,6 +94,52 @@ describe("Plot Endpoint Test Suite", () => {
       // Check the commands that were sent to the mock serial port
       expect(mockSerialPortInstance.commands.length).toBeGreaterThan(0);
       expect(mockSerialPortInstance.commands).toContain("EM,1,1");
+    });
+  });
+
+  describe("Sleep protection lifecycle", () => {
+    test("acquires before movement and releases after successful completion", async () => {
+      await request(server).post("/plot").send(SIMPLE_PLAN).expect(200);
+      await waitForPlottingComplete(server);
+      expect(acquire).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+    test("releases inhibitor when cancelled while acquiring it, without moving", async () => {
+      let unlock!: () => void;
+      acquire.mockImplementationOnce(() => new Promise((resolve) => { unlock = () => resolve({ release }); }));
+      await request(server).post("/plot").send(COMPLEX_PLAN).expect(200);
+      await request(server).post("/cancel").expect(200);
+      unlock();
+      await waitForPlottingComplete(server);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(mockSerialPortInstance.commands).not.toContain("EM,1,1");
+    });
+  });
+
+  describe("Plot receipts", () => {
+    test("retains an exact terminal receipt without a WebSocket client and rejects duplicate IDs", async () => {
+      const id = "a".repeat(32);
+      await request(server).post(`/plot?plotId=${id}`).send(SIMPLE_PLAN).expect(200);
+      await waitForPlottingComplete(server);
+      const receipt = await request(server).get(`/plot/status?plotId=${id}`).expect(200);
+      expect(receipt.body).toMatchObject({ plotId: id, status: "finished" });
+      await request(server).post(`/plot?plotId=${id}`).send(SIMPLE_PLAN).expect(409);
+      await request(server).get(`/plot/status?plotId=${"b".repeat(32)}`).expect(404);
+    });
+    test("stores cancellation rather than treating a returned carriage as success", async () => {
+      const id = "d".repeat(32);
+      await request(server).post(`/plot?plotId=${id}`).send(COMPLEX_PLAN).expect(200);
+      await request(server).post("/cancel").expect(200);
+      await waitForPlottingComplete(server);
+      const receipt = await request(server).get(`/plot/status?plotId=${id}`).expect(200);
+      expect(receipt.body.status).toBe("cancelled");
+    });
+    test("stores failed outcomes for invalid plans instead of reporting successful completion", async () => {
+      const id = "c".repeat(32);
+      await request(server).post(`/plot?plotId=${id}`).send({}).expect(500);
+      const receipt = await request(server).get(`/plot/status?plotId=${id}`).expect(200);
+      expect(receipt.body.status).toBe("failed");
+      expect(receipt.body.reason).toBeTruthy();
     });
   });
 

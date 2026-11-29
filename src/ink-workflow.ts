@@ -10,6 +10,7 @@ export interface InkJob {
   mode: InkMode;
   stage: InkStage;
   originalSelection: Set<string>;
+  interruptionReason?: string;
 }
 export type InkEvent = "start" | "simulate" | "finished" | "confirm" | "interrupt";
 
@@ -33,19 +34,23 @@ export function createInkJob(paths: Path[], options: PlanOptions, inks: string[]
   const available = availableInks(paths, options);
   if (inks.length < 2 || inks.length !== available.length || new Set(inks).size !== inks.length ||
       inks.some((ink) => !available.includes(ink))) throw new Error("Select at least two drawable strokes.");
-  // Physical multicolor is intentionally limited to the explicitly validated placement mode.
-  if (mode === "live" && (!options.manualPlacement || manualPlacementError(paths, options))) {
-    throw new Error("Live multicolor requires valid Manual placement and confirmed machine travel.");
+  // All placement modes are supported, with the full artwork as the coordinate reference.
+  if (mode === "live" && manualPlacementError(paths, options)) {
+    throw new Error("Invalid manual placement.");
   }
   return { inks: [...inks], index: 0, mode, stage: "ready", originalSelection: new Set(options.selectedStrokeLayers) };
 }
 
-/** No event starts the next physical layer. Confirmation merely prepares it. */
-export function advanceInkJob(job: InkJob, event: InkEvent): InkJob {
-  if (event === "interrupt" && job.stage !== "complete") return { ...job, stage: "interrupted" };
+/** Completion prepares the next live ink; only a separate operator action starts it. */
+export function advanceInkJob(job: InkJob, event: InkEvent, reason?: string): InkJob {
+  if (event === "interrupt" && job.stage !== "complete" && job.stage !== "interrupted") return { ...job, stage: "interrupted", interruptionReason: reason ?? "Plot interrupted." };
   if (event === "start" && job.mode === "live" && job.stage === "ready") return { ...job, stage: "running" };
   if (event === "simulate" && job.mode === "dry-run" && job.stage === "ready") return { ...job, stage: "review" };
-  if (event === "finished" && job.stage === "running") return { ...job, stage: "review" };
+  if (event === "finished" && job.stage === "running") {
+    return job.index + 1 === job.inks.length
+      ? { ...job, stage: "complete" }
+      : { ...job, index: job.index + 1, stage: "ready" };
+  }
   if (event === "confirm" && job.stage === "review") {
     return job.index + 1 === job.inks.length
       ? { ...job, stage: "complete" }

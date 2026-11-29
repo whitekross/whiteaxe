@@ -1,6 +1,6 @@
 # Whiteaxe roadmap
 
-Status: Phases 0–3B complete and approved. Phase 4 guided multicolor in review. Hardware tests remain pending.
+Status: Phases 0–4 approved and merged. Phase 5 release candidate preparation and physical validation in progress.
 
 ## Phase 0 — Feasibility and scope
 
@@ -36,7 +36,7 @@ GATE 2: approved and merged. CI run 45598286011: 28 tests and eight Chrome check
 - Establish exact coordinate origin, orientation, physical paper and machine bounds from upstream.
 - Use shared transforms for preview and planning. Placement remains stable while toggling layers.
 - Zoom/pan does not alter physical placement. Avoid replanning on every drag event; recompute on commit and disable Plot while stale.
-- Validate finite values and full machine bounds. Show out-of-bounds warning; do not silently clip manual placement.
+- Validate finite values and paper bounds. Operator verifies physical machine travel; mandatory separate travel fields removed in Phase 5. Show out-of-bounds warning; do not silently clip manual placement.
 - Test unit conversion, SVG origins, centering, scaling, clipping provenance and preview/plan equivalence.
 
 GATE 3: approved and merged; 37 automated tests and 14 browser checks passed (run 45666865071).
@@ -53,17 +53,26 @@ GATE 3B: approved and merged. 37 tests and 18 Chrome checks passed (run 45693782
 
 Approved increment: reorder selected stroke colors, guided pen changes, explicit per-layer confirmation and dry-run sequence. Per-layer simulated width/ink color, sheet color and session persistence remain deferred. Preserve explicit control over physical pen changes; no automatic motion without operator initiation.
 
-GATE 4: approved enhancements validated individually; existing single-layer workflow unchanged.
+GATE 4: approved and merged. CI run 45696276956: 44 automated tests and 19 browser checks passed.
 
 ## Phase 5 — Hardware and release validation
 
+- Make UI typecheck blocking; fix malformed import handling and prepare physical calibration fixtures. See [Ubuntu installation and calibration guide](docs/whiteaxe-installation.md).
+
 - On Ubuntu with the actual AxiDraw: connection, pen-up/down, small safe test plot, alignment across colors, manual offsets and boundaries, pause/resume and cancellation behavior.
+- Prevent automatic Linux suspension during active Node plots using a scoped logind inhibitor; verify acquisition, cancellation and release with mocks and on Ubuntu.
 - Check macOS compatibility separately if hardware/platform available.
 - Compare baseline behavior and verify original features; document calibration and known limits.
 - Provide local install and run instructions, license and attribution.
 
 GATE 5: operator confirms real-world plotting accuracy and release readiness.
 
+## Phase 6 — Plot Sessions (planned, after Gate 5)
+
+- 6A: save/load artwork, settings and the exact planned job locally.
+- 6B: persist confirmed ink completion and recover interrupted multicolor sessions without automatic motion.
+- 6C: investigate physically confirmed pen-up checkpoints, remaining-path preview and explicit safe restart inside a layer. A queued or transmitted motion is not a confirmed physical checkpoint; verify origin and paper alignment.
+
 ## Deferred ideas
 
-Multiple copies on one sheet, rulers, richer job persistence, advanced pen profiles. Not part of the core requirements.
+Multiple copies on one sheet, rulers, advanced pen profiles. Not part of the core requirements.
