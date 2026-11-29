@@ -71,6 +71,7 @@ export async function startServer(
   let motionIdx: number | null = null;
   let currentPlan: Plan | null = null;
   let plotting = false;
+  let activePlotId: string | undefined;
   let controller: AbortController | null = null;
   // In-memory receipts survive browser/WebSocket reconnects, not server restarts.
   const receipts = new Map<string, { status: "running" | "finished" | "cancelled" | "failed"; reason?: string }>();
@@ -105,7 +106,7 @@ export async function startServer(
 
     ws.send(JSON.stringify({ c: "pause", p: { paused: !!unpaused } }));
     if (motionIdx !== null) {
-      ws.send(JSON.stringify({ c: "progress", p: { motionIdx } }));
+      ws.send(JSON.stringify({ c: "progress", p: { motionIdx, plotId: activePlotId } }));
     }
     if (currentPlan !== null) {
       ws.send(JSON.stringify({ c: "plan", p: { motions: currentPlan.toTransferable() } }));
@@ -137,6 +138,7 @@ export async function startServer(
     const physicalDevice = ebb;
     const requireDevice = req.query.requireDevice === "1";
     plotting = true;
+    activePlotId = plotId;
     if (plotId) {
       if (receipts.size >= 64) {
         const oldest = receipts.keys().next().value;
@@ -189,6 +191,7 @@ export async function startServer(
       if (!res.headersSent) res.status(500).send(failureReason);
     } finally {
       plotting = false;
+      activePlotId = undefined;
       controller = null;
       motionIdx = null;
       currentPlan = null;
@@ -295,7 +298,7 @@ export async function startServer(
     let penIsUp = true;
     try {
       for (const motion of plan.motions) {
-        broadcast({ c: "progress", p: { motionIdx } });
+        broadcast({ c: "progress", p: { motionIdx, plotId: activePlotId } });
 
         await Promise.race([plotter.executeMotion(motion, [motionIdx, plan.motions.length]), abortPromise]);
 

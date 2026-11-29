@@ -187,6 +187,7 @@ export class SaxiDriver extends BaseDriver {
   private socket!: WebSocket;
   private pingInterval: number | undefined;
   private guidedId: string | null = null;
+  private guidedActive = false;
 
   public name() {
     return "Saxi Server";
@@ -219,7 +220,8 @@ export class SaxiDriver extends BaseDriver {
           // nothing
         } break;
         case "progress": {
-          this.onprogress(msg.p.motionIdx);
+          // Ignore delayed progress belonging to our already resolved plot.
+          if (!msg.p.plotId || !this.guidedId || (msg.p.plotId === this.guidedId && this.guidedActive)) this.onprogress(msg.p.motionIdx);
         } break;
         case "cancelled": {
           if (!msg.p?.plotId || msg.p.plotId !== this.guidedId) this.oncancelled();
@@ -258,7 +260,13 @@ export class SaxiDriver extends BaseDriver {
 
   public async plot(plan: Plan, requireDevice = false): Promise<void> {
     const plotId = requireDevice ? Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("") : null;
-    if (plotId) this.guidedId = plotId;
+    if (plotId) {
+      this.guidedId = plotId;
+      this.guidedActive = true;
+    } else {
+      this.guidedId = null;
+    }
+    try {
     let response: Response | undefined;
     try {
       response = await fetch(plotId ? `/plot?requireDevice=1&plotId=${plotId}` : "/plot", {
@@ -296,6 +304,9 @@ export class SaxiDriver extends BaseDriver {
       if (receipt.status === "failed") throw new Error(receipt.reason || "Physical plot failed.");
       if (receipt.status !== "running") throw new Error("Unknown plot outcome; verify the machine.");
       await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
+    } finally {
+      this.guidedActive = false;
     }
   }
 

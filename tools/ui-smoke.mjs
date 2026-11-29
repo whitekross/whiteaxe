@@ -145,6 +145,15 @@ try {
     assert.deepEqual(await snapshot(), full.filter(p => p.stroke === nextInk));
     assert.equal(requests.length, 1, "no automatic second plot");
     await page.screenshot({ path: join(output, "13-change-pen.png"), fullPage: true });
+    await page.getByRole("button", { name: "Continue", exact: true }).waitFor();
+    // Delayed progress from the completed first color must not disable Continue.
+    for (let attempt = 0; attempt < 80; attempt++) {
+      if (await page.getByRole("button", { name: "Continue", exact: true }).isEnabled()) break;
+      await page.waitForTimeout(100);
+    }
+    socket.send(JSON.stringify({ c: "progress", p: { plotId: [...receipts.keys()][0], motionIdx: 0 } }));
+    await page.waitForTimeout(200);
+    assert.equal(await page.getByRole("button", { name: "Continue", exact: true }).isEnabled(), true);
     const secondRequest = page.waitForRequest(req => new URL(req.url()).pathname === "/plot");
     await page.getByRole("button", { name: "Continue", exact: true }).click();
     await secondRequest;

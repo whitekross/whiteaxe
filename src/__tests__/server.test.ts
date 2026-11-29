@@ -101,6 +101,14 @@ describe("Plot Endpoint Test Suite", () => {
       await request(server).post(`/plot?plotId=${id}`).send(SIMPLE_PLAN).expect(409);
       await request(server).get(`/plot/status?plotId=${"b".repeat(32)}`).expect(404);
     });
+    test("stores cancellation rather than treating a returned carriage as success", async () => {
+      const id = "d".repeat(32);
+      await request(server).post(`/plot?plotId=${id}`).send(COMPLEX_PLAN).expect(200);
+      await request(server).post("/cancel").expect(200);
+      await waitForPlottingComplete(server);
+      const receipt = await request(server).get(`/plot/status?plotId=${id}`).expect(200);
+      expect(receipt.body.status).toBe("cancelled");
+    });
     test("stores failed outcomes for invalid plans instead of reporting successful completion", async () => {
       const id = "c".repeat(32);
       await request(server).post(`/plot?plotId=${id}`).send({}).expect(500);
