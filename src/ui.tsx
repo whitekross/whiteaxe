@@ -76,7 +76,7 @@ type State = typeof initialState;
 type Action =
   | { type: "SET_MULTICOLOR"; value: boolean }
   | { type: "START_INK_JOB"; inks: string[]; mode: InkMode }
-  | { type: "INK_EVENT"; event: InkEvent }
+  | { type: "INK_EVENT"; event: InkEvent; reason?: string }
   | { type: "END_INK_JOB" }
   | { type: "SET_PLAN_OPTION"; value: Partial<State["planOptions"]> }
   | { type: "SET_VISUALIZATION_OPTION"; value: Partial<State["visualizationOptions"]> }
@@ -116,7 +116,7 @@ function reducer(state: State, action: Action): State {
     }
     case "INK_EVENT": {
       if (!state.inkJob) return state;
-      const inkJob = advanceInkJob(state.inkJob, action.event);
+      const inkJob = advanceInkJob(state.inkJob, action.event, action.reason);
       if (inkJob === state.inkJob) return state;
       return {
         ...state,
@@ -130,7 +130,7 @@ function reducer(state: State, action: Action): State {
     case "SET_PLAN_OPTION":
       if (state.inkJob) {
         if (action.value.hardware && action.value.hardware !== state.planOptions.hardware) {
-          return { ...state, inkJob: advanceInkJob(state.inkJob, "interrupt"), planOptions: { ...state.planOptions, hardware: action.value.hardware } };
+          return { ...state, inkJob: advanceInkJob(state.inkJob, "interrupt", "Machine model changed."), planOptions: { ...state.planOptions, hardware: action.value.hardware } };
         }
         return state;
       }
@@ -144,8 +144,12 @@ function reducer(state: State, action: Action): State {
       };
     case "SET_VISUALIZATION_OPTION":
       return { ...state, visualizationOptions: { ...state.visualizationOptions, ...action.value } };
-    case "SET_DEVICE_INFO":
-      return { ...state, deviceInfo: action.value };
+    case "SET_DEVICE_INFO": {
+      const changedDevice = state.deviceInfo?.path && state.deviceInfo.path !== action.value?.path;
+      const inkJob = changedDevice && state.inkJob?.mode === "live" && state.inkJob.stage === "ready"
+        ? advanceInkJob(state.inkJob, "interrupt", "Physical plotter disconnected or changed between inks.") : state.inkJob;
+      return { ...state, deviceInfo: action.value, inkJob };
+    }
     case "SET_PAUSED":
       return { ...state, paused: action.value };
     case "SET_PATHS": {
@@ -163,7 +167,7 @@ function reducer(state: State, action: Action): State {
     case "SET_PROGRESS":
       return { ...state, progress: action.motionIdx };
     case "SET_CONNECTED":
-      return { ...state, connected: action.connected, inkJob: !action.connected && state.inkJob?.mode === "live" ? advanceInkJob(state.inkJob, "interrupt") : state.inkJob };
+      return { ...state, connected: action.connected, inkJob: IS_WEB && !action.connected && state.inkJob?.mode === "live" ? advanceInkJob(state.inkJob, "interrupt", "WebSerial device disconnected.") : state.inkJob };
     default:
       console.warn(`Unrecognized action '${{ action }}'`);
       return state;
@@ -1015,7 +1019,7 @@ function InkQueueSetup({ inks, canLive, disabled, onLive }: { inks: string[]; ca
   );
 }
 
-function InkJobPanel({ job, ready, onStart, onConfirm, starting }: { job: InkJob; ready: boolean; onStart: () => void; onConfirm: () => void; starting: boolean }) {
+function InkJobPanel({ job, ready, onStart, onConfirm, starting, connected }: { job: InkJob; ready: boolean; onStart: () => void; onConfirm: () => void; starting: boolean; connected: boolean }) {
   const dispatch = useContext(DispatchContext);
   const current = job.inks[job.index];
   return (
@@ -1038,13 +1042,14 @@ function InkJobPanel({ job, ready, onStart, onConfirm, starting }: { job: InkJob
         ) : <div className="ink-caption">Only this ink is selected in the real artwork and motion preview.</div>}
         <button type="button" className="ink-primary" disabled={!ready || starting} onClick={onStart}>{job.mode === "dry-run" ? "Simulate layer" : "Continue"}</button>
       </>}
-      {job.stage === "running" && <div className="ink-caption">Plotting this ink. Wait for completion; Pause and Cancel remain available.</div>}
+      {job.stage === "running" && <div className="ink-caption" role="status">{connected ? "Plotting this ink. Wait for completion; Pause and Cancel remain available." : "Connection lost. Waiting for the server to confirm this plot. Do not change the pen or restart."}</div>}
+      {job.mode === "live" && job.stage === "ready" && !connected && <div className="ink-caption" role="status">Waiting for reconnection. Do not start another plot.</div>}
       {job.stage === "review" && <>
         <div className="ink-caption">{job.mode === "live" ? "Verify the machine is completely stopped and the layer is correct before continuing." : "Layer simulated. No movement was sent to the plotter."}</div>
         <button type="button" className="ink-primary" disabled={!ready} onClick={onConfirm}>{job.index + 1 === job.inks.length ? "Finish sequence" : "Confirm & prepare next ink"}</button>
       </>}
       {job.stage === "complete" && <div className="ink-caption">Sequence complete. Close to restore the original selection.</div>}
-      {job.stage === "interrupted" && <div className="placement-error">Sequence interrupted. Verify the machine and origin before starting a new sequence. No automatic retry.</div>}
+      {job.stage === "interrupted" && <div className="placement-error" role="alert">Sequence interrupted: {job.interruptionReason} Verify the machine and origin before starting a new sequence. No automatic retry.</div>}
       {job.stage !== "running" && <button type="button" disabled={starting || (!ready && job.stage !== "interrupted" && job.stage !== "complete")} onClick={() => dispatch({ type: "END_INK_JOB" })}>{job.stage === "complete" ? "Close sequence" : "End sequence"}</button>}
     </div>
   );
@@ -1386,12 +1391,15 @@ function Root() {
     };
     driver.oncancelled = () => {
       dispatch({ type: "SET_PROGRESS", motionIdx: null });
-      dispatch({ type: "INK_EVENT", event: "interrupt" });
+      dispatch({ type: "INK_EVENT", event: "interrupt", reason: "Plot cancelled by operator." });
+    };
+    driver.onfailed = (reason) => {
+      dispatch({ type: "SET_PROGRESS", motionIdx: null });
+      dispatch({ type: "INK_EVENT", event: "interrupt", reason });
     };
     driver.onfinished = () => {
       dispatch({ type: "SET_PROGRESS", motionIdx: null });
-      // WebSerial completion is acknowledged only after its plot promise resolves (motor idle).
-      if (!IS_WEB) dispatch({ type: "INK_EVENT", event: "finished" });
+      // Guided completion is acknowledged only by the exact plot promise.
     };
     driver.ondevinfo = (devInfo: DeviceInfo) => {
       dispatch({ type: "SET_DEVICE_INFO", value: devInfo });
@@ -1401,7 +1409,7 @@ function Root() {
       dispatch({ type: "SET_PAUSED", value: paused });
     };
     driver.onplan = (plan: Plan) => {
-      setPlan(plan);
+      if (!inkStarting.current && !firstInkArmed.current) setPlan(plan);
     };
   }, [driver]);
 
@@ -1511,11 +1519,14 @@ function Root() {
     dispatch({ type: "INK_EVENT", event: "start" });
     try {
       await driver.plot(plan, true);
-      if (IS_WEB) dispatch({ type: "INK_EVENT", event: "finished" });
+      dispatch({ type: "SET_PROGRESS", motionIdx: null });
+      dispatch({ type: "SET_PAUSED", value: false });
+      dispatch({ type: "INK_EVENT", event: "finished" });
     } catch (error) {
       console.error("Ink job interrupted", error);
       dispatch({ type: "SET_PROGRESS", motionIdx: null });
-      dispatch({ type: "INK_EVENT", event: "interrupt" });
+      dispatch({ type: "SET_PAUSED", value: false });
+      dispatch({ type: "INK_EVENT", event: "interrupt", reason: error instanceof Error ? error.message : String(error) });
     } finally {
       inkStarting.current = false;
     }
@@ -1539,7 +1550,7 @@ function Root() {
     const job = state.inkJob;
     if (!job || job.stage !== "ready" || job.index !== 0 || !canLive) {
       firstInkArmed.current = false;
-      if (job?.stage === "ready") dispatch({ type: "INK_EVENT", event: "interrupt" });
+      if (job?.stage === "ready") dispatch({ type: "INK_EVENT", event: "interrupt", reason: "Plotter became unavailable before starting." });
       return;
     }
     if (!inkReady) return;
@@ -1741,7 +1752,7 @@ function Root() {
                 {fileError && <div className="placement-error" role="alert">{fileError} Open a valid SVG to continue.</div>}
                 {planningError && <div className="placement-error" role="alert">{planningError}</div>}
                 {state.multicolor && !state.inkJob && <div className="ink-caption" role="status">Multicolor mode · use Start multicolor plot above. Close the sequence panel to return to single-pen plotting.</div>}
-                {state.inkJob && <InkJobPanel job={state.inkJob} ready={inkReady && (state.inkJob.mode === "dry-run" || canLive)} starting={firstInkArmed.current} onStart={() => void startInk()} onConfirm={confirmInk} />}
+                {state.inkJob && <InkJobPanel job={state.inkJob} ready={inkReady && (state.inkJob.mode === "dry-run" || canLive)} starting={firstInkArmed.current || inkStarting.current && state.inkJob.stage !== "running"} connected={physicalConnected} onStart={() => void startInk()} onConfirm={confirmInk} />}
                 <PlotButtons plan={plan} isPlanning={isPlanning || dragging} state={state} driver={driver} blocked={!!planningError || !!fileError || isLoadingFile} />
               </div>
             </div>

@@ -10,6 +10,7 @@ export interface InkJob {
   mode: InkMode;
   stage: InkStage;
   originalSelection: Set<string>;
+  interruptionReason?: string;
 }
 export type InkEvent = "start" | "simulate" | "finished" | "confirm" | "interrupt";
 
@@ -41,8 +42,8 @@ export function createInkJob(paths: Path[], options: PlanOptions, inks: string[]
 }
 
 /** Completion prepares the next live ink; only a separate operator action starts it. */
-export function advanceInkJob(job: InkJob, event: InkEvent): InkJob {
-  if (event === "interrupt" && job.stage !== "complete") return { ...job, stage: "interrupted" };
+export function advanceInkJob(job: InkJob, event: InkEvent, reason?: string): InkJob {
+  if (event === "interrupt" && job.stage !== "complete" && job.stage !== "interrupted") return { ...job, stage: "interrupted", interruptionReason: reason ?? "Plot interrupted." };
   if (event === "start" && job.mode === "live" && job.stage === "ready") return { ...job, stage: "running" };
   if (event === "simulate" && job.mode === "dry-run" && job.stage === "ready") return { ...job, stage: "review" };
   if (event === "finished" && job.stage === "running") {

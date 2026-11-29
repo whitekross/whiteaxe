@@ -72,6 +72,8 @@ export async function startServer(
   let currentPlan: Plan | null = null;
   let plotting = false;
   let controller: AbortController | null = null;
+  // In-memory receipts survive browser/WebSocket reconnects, not server restarts.
+  const receipts = new Map<string, { status: "running" | "finished" | "cancelled" | "failed"; reason?: string }>();
 
   wss.on("connection", (ws) => {
     clients.push(ws);
@@ -118,6 +120,11 @@ export async function startServer(
    * /plot POST endpoint. Receive a plan on the POST body, and execute it.
    */
   app.post("/plot", async (req: Request, res: Response) => {
+    const plotId = typeof req.query.plotId === "string" ? req.query.plotId : undefined;
+    if (plotId && (!/^[a-f0-9]{32}$/.test(plotId) || receipts.has(plotId))) {
+      res.status(409).send("Invalid or previously used plot ID");
+      return;
+    }
     if (plotting) {
       console.log("Received plot request, but a plot is already in progress!");
       res.status(400).send("Plot in progress");
@@ -127,8 +134,18 @@ export async function startServer(
       res.status(409).send("Physical plotter required");
       return;
     }
+    const physicalDevice = ebb;
+    const requireDevice = req.query.requireDevice === "1";
     plotting = true;
-    let completion: "finished" | "cancelled" | null = null;
+    if (plotId) {
+      if (receipts.size >= 64) {
+        const oldest = receipts.keys().next().value;
+        if (oldest) receipts.delete(oldest);
+      }
+      receipts.set(plotId, { status: "running" });
+    }
+    let completion: "finished" | "cancelled" | "failed" | null = null;
+    let failureReason: string | undefined;
     controller = new AbortController();
     const { signal } = controller;
     try {
@@ -154,23 +171,44 @@ export async function startServer(
         console.log("Wake lock not available on this platform. Ensure your machine does not sleep during plotting");
       }
       try {
-        const plotEbb = ebb ?? (await EBB.create(createMockSerialPort() as unknown as EBBPort));
+        if (requireDevice && (!physicalDevice || ebb !== physicalDevice)) throw new Error("Physical plotter disconnected before start.");
+        const plotEbb = physicalDevice ?? (await EBB.create(createMockSerialPort() as unknown as EBBPort));
         completion = await doPlot(createPlotter(plotEbb), plan, signal);
+        if (requireDevice && ebb !== physicalDevice) throw new Error("Physical plotter disconnected during the plot.");
         const end = Date.now();
-        console.log(`Plot took ${formatDuration((end - begin) / 1000)}`);
+        console.log(`Plot ${completion} after ${formatDuration((end - begin) / 1000)}${plotId ? ` (ID ${plotId})` : ""}`);
       } finally {
         if (wakeLock) {
           wakeLock.release();
         }
       }
+    } catch (error) {
+      completion = "failed";
+      failureReason = error instanceof Error ? error.message : String(error);
+      console.error("Plot failed:", failureReason);
+      if (!res.headersSent) res.status(500).send(failureReason);
     } finally {
       plotting = false;
       controller = null;
-      if (completion) broadcast({ c: completion });
+      motionIdx = null;
+      currentPlan = null;
+      unpaused = signalUnpause = null;
+      if (plotId && completion) receipts.set(plotId, { status: completion, reason: failureReason });
+      if (completion) broadcast({ c: completion, p: { plotId, reason: failureReason } });
     }
   });
 
-  app.get("/plot/status", (_req, res) => {
+  app.get("/plot/status", (req, res) => {
+    res.set("Cache-Control", "no-store");
+    if (typeof req.query.plotId === "string") {
+      const receipt = receipts.get(req.query.plotId);
+      if (!receipt) {
+        res.status(404).json({ status: "unknown" });
+        return;
+      }
+      res.json({ plotId: req.query.plotId, ...receipt });
+      return;
+    }
     res.json({ plotting });
   });
 

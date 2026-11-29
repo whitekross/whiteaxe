@@ -74,10 +74,25 @@ try {
   if (process.env.WHITEAXE_LIVE_TEST === "1") {
     let socket;
     const requests = [];
-    await page.routeWebSocket("**/chat", (ws) => { socket = ws; });
+    const receipts = new Map();
+    let failStatusOnce = false;
+    await page.routeWebSocket("**/chat", (ws) => {
+      socket = ws;
+      ws.send(JSON.stringify({ c: "dev", p: { path: "/dev/ttyMOCK", hardware: "v3" } }));
+    });
+    await page.route(/\/plot\/status\?plotId=/, async (route) => {
+      if (failStatusOnce) { failStatusOnce = false; await route.abort(); return; }
+      const plotId = new URL(route.request().url()).searchParams.get("plotId");
+      const status = receipts.get(plotId);
+      await route.fulfill({ status: status ? 200 : 404, json: { plotId, status: status || "unknown" } });
+    });
     await page.route(/\/plot(?:\?.*)?$/, async (route) => {
       assert.equal(route.request().method(), "POST");
       assert.equal(new URL(route.request().url()).searchParams.get("requireDevice"), "1");
+      const plotId = new URL(route.request().url()).searchParams.get("plotId");
+      assert.match(plotId, /^[a-f0-9]{32}$/);
+      assert.equal(receipts.has(plotId), false);
+      receipts.set(plotId, "running");
       requests.push(route.request().postDataJSON());
       await route.fulfill({ status: 200, body: "" });
     });
@@ -114,7 +129,15 @@ try {
     assert.equal(requests.length, 1);
     assert.deepEqual(await snapshot(), full.filter(p => p.stroke === firstInk));
     assert.equal(await page.getByRole("button", { name: "Plot", exact: true }).count(), 0);
-    socket.send(JSON.stringify({ c: "finished" }));
+    // A stale WebSocket completion must not advance the receipt-controlled job.
+    socket.send(JSON.stringify({ c: "finished", p: { plotId: [...receipts.keys()][0] } }));
+    await page.waitForTimeout(1200);
+    assert.equal(await page.getByText("Change pen", { exact: true }).count(), 0);
+    failStatusOnce = true;
+    await socket.close();
+    await page.getByText("Connection lost.", { exact: false }).waitFor();
+    receipts.set([...receipts.keys()][0], "finished");
+    // No WebSocket finish event is delivered for this actual completion.
     await page.getByText("Change pen", { exact: true }).waitFor();
     await idle();
     const nextInk = await page.locator(".ink-current .layer-swatch").evaluate(el => getComputedStyle(el).backgroundColor);
@@ -128,7 +151,7 @@ try {
     await page.getByText("Plotting this ink.", { exact: false }).waitFor();
     assert.equal(requests.length, 2);
     assert.notDeepEqual(requests[0], requests[1]);
-    socket.send(JSON.stringify({ c: "finished" }));
+    receipts.set([...receipts.keys()][1], "finished");
     await page.getByText("Sequence complete.", { exact: false }).waitFor();
     await page.getByRole("button", { name: "Close sequence", exact: true }).click();
     await idle();
@@ -138,7 +161,7 @@ try {
     await page.locator(".ink-settings > summary").click();
     await page.getByRole("button", { name: "Plot", exact: true }).waitFor();
     assert.deepEqual(errors, []);
-    pass("mock Node live Fit/Original: one plot per ink, no standard Plot in sequence mode, explicit Continue and restored geometry");
+    pass("mock Node live: lost WebSocket completion and transient HTTP failure recover by exact receipt, explicit Continue, no duplicate plot");
   } else {
   await page.goto(origin, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Upload SVG" }).waitFor();

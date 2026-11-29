@@ -91,6 +91,25 @@ describe("Plot Endpoint Test Suite", () => {
     });
   });
 
+  describe("Plot receipts", () => {
+    test("retains an exact terminal receipt without a WebSocket client and rejects duplicate IDs", async () => {
+      const id = "a".repeat(32);
+      await request(server).post(`/plot?plotId=${id}`).send(SIMPLE_PLAN).expect(200);
+      await waitForPlottingComplete(server);
+      const receipt = await request(server).get(`/plot/status?plotId=${id}`).expect(200);
+      expect(receipt.body).toMatchObject({ plotId: id, status: "finished" });
+      await request(server).post(`/plot?plotId=${id}`).send(SIMPLE_PLAN).expect(409);
+      await request(server).get(`/plot/status?plotId=${"b".repeat(32)}`).expect(404);
+    });
+    test("stores failed outcomes for invalid plans instead of reporting successful completion", async () => {
+      const id = "c".repeat(32);
+      await request(server).post(`/plot?plotId=${id}`).send({}).expect(500);
+      const receipt = await request(server).get(`/plot/status?plotId=${id}`).expect(200);
+      expect(receipt.body.status).toBe("failed");
+      expect(receipt.body.reason).toBeTruthy();
+    });
+  });
+
   describe("Error Handling", () => {
     test("handle malformed plan data", async () => {
       const invalidPlan = {

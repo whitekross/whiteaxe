@@ -13,6 +13,7 @@ export abstract class BaseDriver {
   public onprogress: (motionIdx: number) => void = () => {};
   public oncancelled: () => void = () => {};
   public onfinished: () => void = () => {};
+  public onfailed: (reason: string) => void = () => {};
   public ondevinfo: (devInfo: DeviceInfo) => void = () => {};
   public onpause: (paused: boolean) => void = () => {};
   public connected = false;
@@ -185,6 +186,7 @@ export class WebSerialDriver extends BaseDriver {
 export class SaxiDriver extends BaseDriver {
   private socket!: WebSocket;
   private pingInterval: number | undefined;
+  private guidedId: string | null = null;
 
   public name() {
     return "Saxi Server";
@@ -220,10 +222,13 @@ export class SaxiDriver extends BaseDriver {
           this.onprogress(msg.p.motionIdx);
         } break;
         case "cancelled": {
-          this.oncancelled();
+          if (!msg.p?.plotId || msg.p.plotId !== this.guidedId) this.oncancelled();
+        } break;
+        case "failed": {
+          if (!msg.p?.plotId || msg.p.plotId !== this.guidedId) this.onfailed(msg.p?.reason || "Plot failed.");
         } break;
         case "finished": {
-          this.onfinished();
+          if (!msg.p?.plotId || msg.p.plotId !== this.guidedId) this.onfinished();
         } break;
         case "dev": {
           this.ondevinfo(msg.p);
@@ -252,12 +257,46 @@ export class SaxiDriver extends BaseDriver {
   }
 
   public async plot(plan: Plan, requireDevice = false): Promise<void> {
-    const response = await fetch(requireDevice ? "/plot?requireDevice=1" : "/plot", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(plan.serialize()),
-    });
-    if (!response.ok) throw new Error(`Plot request rejected: ${response.status}`);
+    const plotId = requireDevice ? Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("") : null;
+    if (plotId) this.guidedId = plotId;
+    let response: Response | undefined;
+    try {
+      response = await fetch(plotId ? `/plot?requireDevice=1&plotId=${plotId}` : "/plot", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(plan.serialize()),
+      });
+    } catch (error) {
+      if (!plotId) throw error;
+      // The POST may have reached the server. Never send it a second time.
+      console.warn("Plot acknowledgement lost; checking server receipt.", error);
+    }
+    if (response && !response.ok) throw new Error(`Plot request rejected (${response.status}): ${await response.text()}`);
+    if (!plotId) return;
+
+    // Only a receipt for this exact plot can advance a live sequence. WebSocket
+    // notifications are useful for progress, but may be lost during long plots.
+    while (true) {
+      let statusResponse: Response;
+      try {
+        statusResponse = await fetch(`/plot/status?plotId=${plotId}`, { cache: "no-store", signal: AbortSignal.timeout(5000) });
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        continue;
+      }
+      if (statusResponse.status === 404) throw new Error("Server no longer knows this plot. Its outcome is unknown; verify the machine before continuing.");
+      if (!statusResponse.ok) {
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        continue;
+      }
+      const receipt = await statusResponse.json();
+      if (receipt.plotId !== plotId) throw new Error("Server returned an unrelated plot receipt.");
+      if (receipt.status === "finished") return;
+      if (receipt.status === "cancelled") throw new Error("Plot cancelled by operator.");
+      if (receipt.status === "failed") throw new Error(receipt.reason || "Physical plot failed.");
+      if (receipt.status !== "running") throw new Error("Unknown plot outcome; verify the machine.");
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+    }
   }
 
   public cancel() {
