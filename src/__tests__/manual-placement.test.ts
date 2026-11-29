@@ -12,7 +12,6 @@ const paths: Path[] = [
 const options: PlanOptions = {
   ...defaultPlanOptions,
   paperSize: new PaperSize({ x: 210, y: 297 }),
-  machineTravel: { x: 220, y: 310 },
   manualPlacement: { x: 20, y: 30, scale: 2 },
   layerMode: "all",
   sortPaths: false,
@@ -59,10 +58,10 @@ describe("manual placement", () => {
     expect(manualPlacementError(paths, bad)).toContain("outside the paper");
     expect(() => replan(paths, bad)).toThrow("outside the paper");
   });
-  it("requires confirmed travel and checks the artwork and home", () => {
-    expect(manualPlacementError(paths, { ...options, machineTravel: undefined })).toContain("Confirm");
-    expect(manualPlacementError(paths, { ...options, machineTravel: { x: 50, y: 50 } })).toContain("machine travel");
-    expect(manualPlacementError(paths, { ...options, penHome: { x: 500, y: 0 } })).toContain("machine travel");
+  it("requires no travel configuration and rejects invalid pen home", () => {
+    expect(() => replan(paths, options)).not.toThrow();
+    expect(manualPlacementError(paths, { ...options, penHome: { x: 500, y: 0 } })).toContain("Pen home is outside the paper");
+    expect(manualPlacementError(paths, { ...options, penHome: { x: NaN, y: 0 } })).toContain("Pen home is outside the paper");
     expect(manualPlacementError(paths, options)).toBeNull();
   });
   it("rejects invalid scale and non-finite offsets", () => {

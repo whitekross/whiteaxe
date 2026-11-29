@@ -32,9 +32,9 @@ describe("guided ink sequence", () => {
     expect(() => createInkJob(paths, options, ["red", "red"], "dry-run")).toThrow();
     expect(() => createInkJob(paths, options, ["red", "white"], "dry-run")).toThrow();
   });
-  it("requires manual placement and travel for live mode", () => {
+  it("requires valid manual placement for live mode, without travel configuration", () => {
     expect(() => createInkJob(paths, options, ["red", "blue"], "live")).toThrow();
-    expect(() => createInkJob(paths, { ...options, manualPlacement: { x: 1, y: 1, scale: 1 }, machineTravel: { x: 100, y: 100 } }, ["red", "blue"], "live")).not.toThrow();
+    expect(() => createInkJob(paths, { ...options, manualPlacement: { x: 1, y: 1, scale: 1 } }, ["red", "blue"], "live")).not.toThrow();
   });
   it("dry run never enters a physical running state", () => {
     const job = createInkJob(paths, options, ["red", "blue"], "dry-run");
@@ -48,7 +48,7 @@ describe("guided ink sequence", () => {
     expect(advanceInkJob(advanceInkJob(next, "simulate"), "confirm").stage).toBe("complete");
   });
   it("requires separate live start and completion; interruption never advances", () => {
-    const job = createInkJob(paths, { ...options, manualPlacement: { x: 1, y: 1, scale: 1 }, machineTravel: { x: 100, y: 100 } }, ["red", "blue"], "live");
+    const job = createInkJob(paths, { ...options, manualPlacement: { x: 1, y: 1, scale: 1 } }, ["red", "blue"], "live");
     expect(advanceInkJob(job, "simulate")).toBe(job);
     const running = advanceInkJob(job, "start");
     expect(advanceInkJob(running, "confirm")).toBe(running);

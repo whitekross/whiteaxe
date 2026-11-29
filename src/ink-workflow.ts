@@ -35,7 +35,7 @@ export function createInkJob(paths: Path[], options: PlanOptions, inks: string[]
       inks.some((ink) => !available.includes(ink))) throw new Error("Select at least two drawable strokes.");
   // Physical multicolor is intentionally limited to the explicitly validated placement mode.
   if (mode === "live" && (!options.manualPlacement || manualPlacementError(paths, options))) {
-    throw new Error("Live multicolor requires valid Manual placement and confirmed machine travel.");
+    throw new Error("Live multicolor requires valid Manual placement within the paper.");
   }
   return { inks: [...inks], index: 0, mode, stage: "ready", originalSelection: new Set(options.selectedStrokeLayers) };
 }

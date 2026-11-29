@@ -62,10 +62,11 @@ const initialState = {
 // Update the initial state with previously persisted settings (if present)
 
 const persistedPlanOptions = JSON.parse(window.localStorage.getItem("planOptions") ?? "{}");
+// Discard the retired travel setting from earlier builds.
+Reflect.deleteProperty(persistedPlanOptions, "machineTravel");
 initialState.planOptions = { ...initialState.planOptions, ...persistedPlanOptions };
 initialState.planOptions.paperSize = new PaperSize(initialState.planOptions.paperSize.size);
-// Machine travel must be reconfirmed per session; layer Sets are rebuilt on SVG import.
-initialState.planOptions.machineTravel = undefined;
+// Layer Sets are rebuilt on SVG import.
 initialState.planOptions.selectedStrokeLayers = new Set();
 initialState.planOptions.selectedGroupLayers = new Set();
 
@@ -124,7 +125,7 @@ function reducer(state: State, action: Action): State {
     case "SET_PLAN_OPTION":
       if (state.inkJob) {
         if (action.value.hardware && action.value.hardware !== state.planOptions.hardware) {
-          return { ...state, inkJob: advanceInkJob(state.inkJob, "interrupt"), planOptions: { ...state.planOptions, hardware: action.value.hardware, machineTravel: undefined } };
+          return { ...state, inkJob: advanceInkJob(state.inkJob, "interrupt"), planOptions: { ...state.planOptions, hardware: action.value.hardware } };
         }
         return state;
       }
@@ -134,7 +135,6 @@ function reducer(state: State, action: Action): State {
         planOptions: {
           ...state.planOptions,
           ...action.value,
-          ...(action.value.hardware && action.value.hardware !== state.planOptions.hardware ? { machineTravel: undefined } : {}),
         },
       };
     case "SET_VISUALIZATION_OPTION":
@@ -513,13 +513,6 @@ function PlacementControls({ state }: { state: State }) {
             ))}
           </div>
           <div className="placement-hint">Drag the artwork or enter its top-left X/Y. No cropping in Manual.</div>
-          <div className="machine-travel">
-          <div className="flex">
-            <label>Machine travel X (mm)<input type="number" min="0" value={options.machineTravel?.x || ""} onChange={(e) => update({ machineTravel: { x: Number(e.target.value), y: options.machineTravel?.y ?? 0 } })} /></label>
-            <label>Machine travel Y (mm)<input type="number" min="0" value={options.machineTravel?.y || ""} onChange={(e) => update({ machineTravel: { x: options.machineTravel?.x ?? 0, y: Number(e.target.value) } })} /></label>
-          </div>
-          <div className="placement-hint">Measured machine travel from its origin, required each session; not paper dimensions.</div>
-          </div>
         </>
       )}
     </div>
@@ -1024,7 +1017,7 @@ function InkQueueSetup({ inks, canLive, disabled }: { inks: string[]; canLive: b
         <button type="button" disabled={disabled} onClick={() => dispatch({ type: "START_INK_JOB", inks: order, mode: "dry-run" })}>Dry run</button>
         <button type="button" disabled={disabled || !canLive} onClick={() => dispatch({ type: "START_INK_JOB", inks: order, mode: "live" })}>Prepare live job</button>
       </div>
-      {!canLive && <div className="ink-caption">Live requires a connected plotter, valid Manual placement and measured machine travel. Dry run never sends motion.</div>}
+      {!canLive && <div className="ink-caption">Live requires a connected plotter and valid Manual placement. Dry run never sends motion.</div>}
     </div>
   );
 }
@@ -1127,7 +1120,7 @@ function ResetToDefaultsButton() {
   const onClick = () => {
     // Clear all user settings that have been saved and reset to the defaults
     window.localStorage.removeItem("planOptions");
-    dispatch({ type: "SET_PLAN_OPTION", value: { ...defaultPlanOptions, manualPlacement: undefined, machineTravel: undefined } });
+    dispatch({ type: "SET_PLAN_OPTION", value: { ...defaultPlanOptions, manualPlacement: undefined } });
   };
 
   return (

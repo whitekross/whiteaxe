@@ -22,7 +22,7 @@ Whiteaxe is an incremental extension of Saxi for AxiDraw. Preserve existing work
 
 - Preview and actual motion plan use the same geometry transform and coordinate convention.
 - Layer filtering must never recenter or rescale an artwork. Preserve stable layer identity and path provenance through clipping/optimization where necessary.
-- Plot only validated coordinates within the configured machine travel area; never silently clip in manual mode. Reject non-finite/invalid transforms. Lock placement and relevant settings during an active job.
+- Validate manual artwork and pen home against the configured paper bounds; never silently clip in manual mode. The operator must ensure the paper and planned movements fit the actual machine travel; do not require separate travel inputs. Reject non-finite/invalid transforms. Lock placement and relevant settings during an active job.
 - Keep original fit/original placement modes available and regression-tested.
 - Never send commands to physical hardware during automated tests; use mocks/dry runs. Real plotting requires explicit operator action.
 - Keep technical motion preview distinct from artwork preview. Do not imply fill regions or simulated stroke widths will be physically plotted if unsupported.

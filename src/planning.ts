@@ -14,7 +14,6 @@ export interface ManualPlacement {
 export interface PlanOptions {
   // Absent preserves the original fitPage / cropToMargins behavior.
   manualPlacement?: ManualPlacement;
-  machineTravel?: Vec2;
   paperSize: PaperSize;
   marginMm: number;
   selectedStrokeLayers: Set<string>;

@@ -36,7 +36,7 @@ GATE 2: approved and merged. CI run 45598286011: 28 tests and eight Chrome check
 - Establish exact coordinate origin, orientation, physical paper and machine bounds from upstream.
 - Use shared transforms for preview and planning. Placement remains stable while toggling layers.
 - Zoom/pan does not alter physical placement. Avoid replanning on every drag event; recompute on commit and disable Plot while stale.
-- Validate finite values and full machine bounds. Show out-of-bounds warning; do not silently clip manual placement.
+- Validate finite values and paper bounds. Operator verifies physical machine travel; mandatory separate travel fields removed in Phase 5. Show out-of-bounds warning; do not silently clip manual placement.
 - Test unit conversion, SVG origins, centering, scaling, clipping provenance and preview/plan equivalence.
 
 GATE 3: approved and merged; 37 automated tests and 14 browser checks passed (run 45666865071).

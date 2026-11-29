@@ -86,9 +86,7 @@ export function manualPlacementError(paths: Path[], options: PlanOptions): strin
   const min = { x: bounds.minX, y: bounds.minY };
   const max = { x: bounds.maxX, y: bounds.maxY };
   if (!inside(min, options.paperSize.size) || !inside(max, options.paperSize.size)) return "Artwork is outside the paper. Nothing will be clipped.";
-  const travel = options.machineTravel;
-  if (!validArea(travel)) return "Confirm machine travel X/Y (mm) before plotting.";
-  if (!inside(min, travel) || !inside(max, travel) || !inside(options.penHome, travel)) return "Artwork or pen home is outside machine travel.";
+  if (!inside(options.penHome, options.paperSize.size)) return "Pen home is outside the paper.";
   return null;
 }
 

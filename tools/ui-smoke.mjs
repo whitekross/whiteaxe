@@ -135,12 +135,14 @@ try {
   await idle();
   const placement = page.locator(".placement-controls select");
   await placement.selectOption("manual");
-  await page.getByRole("alert").filter({ hasText: "Confirm machine travel" }).waitFor();
+  await idle();
+  await page.locator(".placement-error").waitFor({ state: "hidden" });
+  assert.equal(await page.getByLabel(/Machine travel [XY]/).count(), 0);
   const fitted = await snapshot();
   const points = (drawing) => drawing.flatMap(p => p.d.match(/-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi).map(Number));
   const near = (a, b, tolerance = 0.002) => assert.ok(Math.abs(a - b) <= tolerance, a + " != " + b);
   points(fitted).forEach((value, i) => near(value, points(original)[i]));
-  pass("entering Manual preserves Fit placement and blocks unconfirmed travel");
+  pass("entering Manual preserves Fit placement without requiring machine travel");
 
   const x = page.getByLabel("X (mm)", { exact: true });
   const y = page.getByLabel("Y (mm)", { exact: true });
@@ -148,8 +150,6 @@ try {
   await scale.fill("100");
   await x.fill("30");
   await y.fill("40");
-  await page.getByLabel("Machine travel X (mm)", { exact: true }).fill("320");
-  await page.getByLabel("Machine travel Y (mm)", { exact: true }).fill("250");
   await idle();
   await page.locator(".placement-error").waitFor({ state: "hidden" });
   const manual = await snapshot();
@@ -297,8 +297,6 @@ try {
   await page.getByLabel("Scale (%)", { exact: true }).fill("100");
   await page.getByLabel("X (mm)", { exact: true }).fill("20");
   await page.getByLabel("Y (mm)", { exact: true }).fill("20");
-  await page.getByLabel("Machine travel X (mm)", { exact: true }).fill("100");
-  await page.getByLabel("Machine travel Y (mm)", { exact: true }).fill("100");
   await idle();
   await page.locator(".placement-error").waitFor({ state: "hidden" });
   const calibration = points(await snapshot());
