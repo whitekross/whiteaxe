@@ -257,6 +257,7 @@ try {
   // Guided workflow, using the real planner but never the serial port.
   await page.locator(".ink-settings > summary").click();
   await page.getByRole("button", { name: "Use stroke layers", exact: true }).click();
+  assert.equal(await page.getByRole("button", { name: "Plot", exact: true }).count(), 0);
   await idle();
   const allInks = await snapshot();
   const initialOrder = await page.locator(".ink-queue .ink-name").allTextContents();
@@ -264,7 +265,7 @@ try {
   await page.locator(".ink-queue .ink-row").first().getByRole("button", { name: /down$/ }).click();
   const reordered = await page.locator(".ink-queue .ink-name").allTextContents();
   assert.equal(reordered[0], initialOrder[1]);
-  assert.equal(await page.getByRole("button", { name: "Prepare live job" }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "Start multicolor plot" }).isDisabled(), true);
   await page.getByRole("button", { name: "Dry run", exact: true }).click();
   await waitForPaths(36);
   await idle();
@@ -285,6 +286,8 @@ try {
   await idle();
   assert.deepEqual(await snapshot(), allInks);
   pass("four-ink dry run reorders, locks placement, confirms each layer and restores original selection");
+  await page.locator(".ink-settings > summary").click();
+  await page.getByRole("button", { name: "Plot", exact: true }).waitFor();
   const previous = await snapshot();
   await page.locator('input[type="file"]').setInputFiles({ name: "invalid.svg", mimeType: "image/svg+xml", buffer: Buffer.from("<svg><broken>") });
   await page.getByRole("alert").filter({ hasText: "Invalid SVG document" }).waitFor();
@@ -307,6 +310,12 @@ try {
   near(Math.min(...calY), 20, 0.01);
   near(Math.max(...calY), 40, 0.01);
   pass("invalid SVG preserves previous artwork and blocks plot; calibration file imports at physical size");
+  await page.getByRole("button", { name: "90°", exact: true }).click();
+  await idle();
+  assert.equal(await page.getByRole("button", { name: "90°", exact: true }).getAttribute("aria-pressed"), "true");
+  await page.getByRole("button", { name: "0°", exact: true }).click();
+  await idle();
+  pass("rotation buttons set and restore artwork rotation");
   await page.screenshot({ path: join(output, "12-calibration.png"), fullPage: true });
   assert.deepEqual(errors, [], "uncaught browser errors");
   pass("no uncaught browser errors");

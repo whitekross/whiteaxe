@@ -40,6 +40,7 @@ const initialState = {
 
   paused: false,
   inkJob: null as InkJob | null,
+  multicolor: false,
 
   deviceInfo: null as DeviceInfo | null,
 
@@ -73,6 +74,7 @@ initialState.planOptions.selectedGroupLayers = new Set();
 type State = typeof initialState;
 
 type Action =
+  | { type: "SET_MULTICOLOR"; value: boolean }
   | { type: "START_INK_JOB"; inks: string[]; mode: InkMode }
   | { type: "INK_EVENT"; event: InkEvent }
   | { type: "END_INK_JOB" }
@@ -104,8 +106,11 @@ const DispatchContext = React.createContext<Dispatcher>(nullDispatch);
  */
 function reducer(state: State, action: Action): State {
   switch (action.type) {
+    case "SET_MULTICOLOR":
+      if (state.inkJob || state.progress !== null) return state;
+      return { ...state, multicolor: action.value };
     case "START_INK_JOB": {
-      if (!state.paths || state.inkJob || state.progress !== null) return state;
+      if (!state.paths || !state.multicolor || state.inkJob || state.progress !== null) return state;
       const inkJob = createInkJob(state.paths, state.planOptions, action.inks, action.mode);
       return { ...state, inkJob, planOptions: { ...state.planOptions, selectedStrokeLayers: inkSelection(inkJob) } };
     }
@@ -149,6 +154,7 @@ function reducer(state: State, action: Action): State {
       return {
         ...state,
         paths,
+        multicolor: false,
         groupLayers,
         strokeLayers,
         planOptions: { ...state.planOptions, selectedStrokeLayers, selectedGroupLayers, layerMode },
@@ -576,29 +582,15 @@ function PaperConfig({ state }: { state: State }) {
         </label>
       </div>
       <div className="paper-adjustments">
-        <label>
-          Rotation (°)
-          <div>
-            <input
-              type="number"
-              min="-90"
-              step="90"
-              max="360"
-              placeholder="0"
-              value={state.planOptions.rotateDrawing}
-              onInput={(e) => {
-                const value = (e.target as HTMLInputElement).value;
-                if (Number(value) < 0) {
-                  (e.target as HTMLInputElement).value = "270";
-                }
-                if (Number(value) > 270) {
-                  (e.target as HTMLInputElement).value = "0";
-                }
-              }}
-              onChange={(e) => dispatch({ type: "SET_PLAN_OPTION", value: { rotateDrawing: Number(e.target.value) } })}
-            />
+        <div className="rotation-control">
+          <div className="rotation-title">Artwork rotation</div>
+          <div className="rotation-choices" role="group" aria-label="Artwork rotation">
+            {[0, 90, 180, 270].map((angle) => (
+              <button type="button" key={angle} aria-pressed={state.planOptions.rotateDrawing === angle}
+                onClick={() => dispatch({ type: "SET_PLAN_OPTION", value: { rotateDrawing: angle } })}>{angle}°</button>
+            ))}
           </div>
-        </label>
+        </div>
       <label>
         Margin (mm)
         <input
@@ -998,7 +990,7 @@ function LayerSelector({ state }: { state: State }) {
   );
 }
 
-function InkQueueSetup({ inks, canLive, disabled }: { inks: string[]; canLive: boolean; disabled: boolean }) {
+function InkQueueSetup({ inks, canLive, disabled, onLive }: { inks: string[]; canLive: boolean; disabled: boolean; onLive: (inks: string[]) => void }) {
   const dispatch = useContext(DispatchContext);
   const [order, setOrder] = useState(inks);
   return (
@@ -1013,16 +1005,17 @@ function InkQueueSetup({ inks, canLive, disabled }: { inks: string[]; canLive: b
           <button type="button" aria-label={`Move ${ink} down`} disabled={index === order.length - 1 || disabled} onClick={() => setOrder(moveInk(order, index, 1))}>↓</button>
         </div>
       ))}
+      <div className="ink-caption">Mount the first indicated pen before starting. Each following ink waits for your confirmation.</div>
       <div className="ink-actions">
         <button type="button" disabled={disabled} onClick={() => dispatch({ type: "START_INK_JOB", inks: order, mode: "dry-run" })}>Dry run</button>
-        <button type="button" disabled={disabled || !canLive} onClick={() => dispatch({ type: "START_INK_JOB", inks: order, mode: "live" })}>Prepare live job</button>
+        <button type="button" disabled={disabled || !canLive} onClick={() => onLive(order)}>Start multicolor plot</button>
       </div>
-      {!canLive && <div className="ink-caption">Live requires a connected plotter and valid Manual placement. Dry run never sends motion.</div>}
+      {!canLive && <div className="ink-caption">Live requires a connected plotter and valid placement. Dry run never sends motion.</div>}
     </div>
   );
 }
 
-function InkJobPanel({ job, ready, onStart, onConfirm }: { job: InkJob; ready: boolean; onStart: () => void; onConfirm: () => void }) {
+function InkJobPanel({ job, ready, onStart, onConfirm, starting }: { job: InkJob; ready: boolean; onStart: () => void; onConfirm: () => void; starting: boolean }) {
   const dispatch = useContext(DispatchContext);
   const current = job.inks[job.index];
   return (
@@ -1036,8 +1029,14 @@ function InkJobPanel({ job, ready, onStart, onConfirm }: { job: InkJob; ready: b
         </div>
       ))}
       {job.stage === "ready" && <>
-        <div className="ink-caption">{job.mode === "live" ? "Fit the indicated pen, verify the physical origin and paper alignment, and keep the carriage stationary during pen changes." : "Only this ink is selected in the real artwork and motion preview."}</div>
-        <button type="button" className="ink-primary" disabled={!ready} onClick={onStart}>{job.mode === "dry-run" ? "Simulate layer" : `Plot ${current || "current ink"}`}</button>
+        {job.mode === "live" ? (
+          <div className="ink-change" role="status">
+            <strong>{starting ? "Preparing first ink…" : job.index === 0 ? "Ready to plot" : "Change pen"}</strong>
+            <div className="ink-change-color"><span className="layer-swatch" style={{ backgroundColor: previewInk(current, (v) => CSS.supports("color", v)) ?? "#777777" }} />{current || "Unknown stroke"}</div>
+            <div>Wait until the machine is fully stopped. Insert this pen and verify the origin and paper alignment.</div>
+          </div>
+        ) : <div className="ink-caption">Only this ink is selected in the real artwork and motion preview.</div>}
+        <button type="button" className="ink-primary" disabled={!ready || starting} onClick={onStart}>{job.mode === "dry-run" ? "Simulate layer" : "Continue"}</button>
       </>}
       {job.stage === "running" && <div className="ink-caption">Plotting this ink. Wait for completion; Pause and Cancel remain available.</div>}
       {job.stage === "review" && <>
@@ -1046,7 +1045,7 @@ function InkJobPanel({ job, ready, onStart, onConfirm }: { job: InkJob; ready: b
       </>}
       {job.stage === "complete" && <div className="ink-caption">Sequence complete. Close to restore the original selection.</div>}
       {job.stage === "interrupted" && <div className="placement-error">Sequence interrupted. Verify the machine and origin before starting a new sequence. No automatic retry.</div>}
-      {job.stage !== "running" && <button type="button" disabled={!ready && job.stage !== "interrupted" && job.stage !== "complete"} onClick={() => dispatch({ type: "END_INK_JOB" })}>{job.stage === "complete" ? "Close sequence" : "End sequence"}</button>}
+      {job.stage !== "running" && <button type="button" disabled={starting || (!ready && job.stage !== "interrupted" && job.stage !== "complete")} onClick={() => dispatch({ type: "END_INK_JOB" })}>{job.stage === "complete" ? "Close sequence" : "End sequence"}</button>}
     </div>
   );
 }
@@ -1074,12 +1073,12 @@ function PlotButtons({
     driver?.resume();
   }
   function plot(plan: Plan) {
-    if (!blocked && driver?.connected) void Promise.resolve(driver.plot(plan)).catch((error) => console.error("Plot failed", error));
+    if (!state.multicolor && !state.inkJob && !blocked && driver?.connected) void Promise.resolve(driver.plot(plan)).catch((error) => console.error("Plot failed", error));
   }
 
   return (
     <div>
-      {!state.inkJob && (isPlanning ? (
+      {!state.inkJob && !state.multicolor && (isPlanning ? (
         <button type="button" disabled={true}>
           Replanning...
         </button>
@@ -1360,6 +1359,9 @@ function Root() {
   }, [isDriverConnected]);
 
   const [state, dispatch] = useReducer(reducer, initialState);
+  const firstInkArmed = useRef(false);
+  const inkStarting = useRef(false);
+  const audioContext = useRef<AudioContext | null>(null);
   const { isPlanning, plan, setPlan, planningError } = usePlan(state.paths, state.planOptions);
   const [dragging, setDragging] = useState(false);
   const [isLoadingFile, setIsLoadingFile] = useState(false);
@@ -1495,44 +1497,81 @@ function Root() {
   const locked = state.progress !== null || dragging || !!state.inkJob || isLoadingFile;
   const inks = useMemo(() => state.paths ? availableInks(state.paths, state.planOptions) : [], [state.paths, state.planOptions]);
   const physicalConnected = !!driver?.connected && (IS_WEB || !!state.deviceInfo?.path);
-  const canLive = physicalConnected && !!state.planOptions.manualPlacement && !planningError && !fileError;
+  const canLive = physicalConnected && !planningError && !fileError;
   const inkReady = !isPlanning && !planningError && !fileError && !!plan && !isLoadingFile && state.progress === null;
-  const startInk = async () => {
+  const startInk = React.useCallback(async () => {
     const job = state.inkJob;
-    if (!job || job.stage !== "ready" || !inkReady || !plan) return;
+    if (!job || job.stage !== "ready" || !inkReady || !plan || inkStarting.current) return;
     if (job.mode === "dry-run") {
       dispatch({ type: "INK_EVENT", event: "simulate" });
       return;
     }
     if (!canLive || !driver) return;
+    inkStarting.current = true;
     dispatch({ type: "INK_EVENT", event: "start" });
     try {
-      if (!IS_WEB) {
-        const response = await fetch("/plot/status");
-        if (!response.ok || (await response.json()).plotting !== false) throw new Error("Plotter is busy.");
-      }
-      await driver.plot(plan);
+      await driver.plot(plan, true);
       if (IS_WEB) dispatch({ type: "INK_EVENT", event: "finished" });
     } catch (error) {
       console.error("Ink job interrupted", error);
+      dispatch({ type: "SET_PROGRESS", motionIdx: null });
       dispatch({ type: "INK_EVENT", event: "interrupt" });
+    } finally {
+      inkStarting.current = false;
     }
+  }, [state.inkJob, inkReady, plan, canLive, driver]);
+
+  const prepareLive = (order: string[]) => {
+    if (!canLive || !inkReady || state.inkJob || !state.multicolor || firstInkArmed.current) return;
+    try {
+      audioContext.current ??= new AudioContext();
+      void audioContext.current.resume().catch(() => {});
+    } catch {
+      // Visual change-pen message remains available without audio.
+    }
+    firstInkArmed.current = true;
+    dispatch({ type: "START_INK_JOB", inks: order, mode: "live" });
   };
-  const confirmInk = async () => {
-    if (!state.inkJob || state.inkJob.stage !== "review" || !inkReady) return;
-    if (state.inkJob.mode === "live") {
-      if (!physicalConnected) return;
-      try {
-        if (!IS_WEB) {
-          const response = await fetch("/plot/status");
-          if (!response.ok || (await response.json()).plotting !== false) return;
-        }
-      } catch {
-        dispatch({ type: "INK_EVENT", event: "interrupt" });
-        return;
-      }
+
+  // The first motion is authorized by Start multicolor plot, never by completion.
+  useEffect(() => {
+    if (!firstInkArmed.current) return;
+    const job = state.inkJob;
+    if (!job || job.stage !== "ready" || job.index !== 0 || !canLive) {
+      firstInkArmed.current = false;
+      if (job?.stage === "ready") dispatch({ type: "INK_EVENT", event: "interrupt" });
+      return;
     }
-    dispatch({ type: "INK_EVENT", event: "confirm" });
+    if (!inkReady) return;
+    firstInkArmed.current = false;
+    void startInk();
+  }, [state.inkJob, canLive, inkReady, startInk]);
+
+  // One best-effort audible cue, only at a confirmed live layer boundary.
+  const inkIndex = state.inkJob?.index;
+  const inkStage = state.inkJob?.stage;
+  const inkMode = state.inkJob?.mode;
+  useEffect(() => {
+    const ctx = audioContext.current;
+    if (inkMode !== "live" || inkStage !== "ready" || !inkIndex || ctx?.state !== "running") return;
+    try {
+      const oscillator = ctx.createOscillator();
+      const gain = ctx.createGain();
+      oscillator.frequency.value = 660;
+      gain.gain.setValueAtTime(0.09, ctx.currentTime);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.35);
+      oscillator.connect(gain).connect(ctx.destination);
+      oscillator.start();
+      oscillator.stop(ctx.currentTime + 0.35);
+    } catch {
+      // Audio is optional.
+    }
+  }, [inkIndex, inkStage, inkMode]);
+
+  const confirmInk = () => {
+    if (state.inkJob?.mode === "dry-run" && state.inkJob.stage === "review" && inkReady) {
+      dispatch({ type: "INK_EVENT", event: "confirm" });
+    }
   };
   const paper = state.planOptions.paperSize.size;
   const viewport = { width: Math.max(0, previewSize.width - 88), height: Math.max(0, previewSize.height - 88) };
@@ -1680,7 +1719,7 @@ function Root() {
                 </details>
               </fieldset>
               {!state.inkJob && state.paths && (
-                <details className="inspector-section ink-settings">
+                <details className="inspector-section ink-settings" open={state.multicolor} onToggle={(e) => dispatch({ type: "SET_MULTICOLOR", value: e.currentTarget.open })}>
                   <summary className="section-header">Multicolor sequence</summary>
                   <div className="section-body">
                     {state.planOptions.layerMode !== "stroke" ? (
@@ -1688,7 +1727,7 @@ function Root() {
                         <button type="button" disabled={locked} onClick={() => dispatch({ type: "SET_PLAN_OPTION", value: { layerMode: "stroke" } })}>Use stroke layers</button>
                       </div>
                     ) : inks.length < 2 ? <div className="ink-caption">Select at least two drawable colors.</div> : (
-                      <InkQueueSetup key={JSON.stringify(inks)} inks={inks} canLive={canLive} disabled={locked || isPlanning || !!planningError || !!fileError || isLoadingFile} />
+                      <InkQueueSetup key={JSON.stringify(inks)} inks={inks} canLive={canLive} onLive={prepareLive} disabled={locked || isPlanning || !!planningError || !!fileError || isLoadingFile} />
                     )}
                   </div>
                 </details>
@@ -1701,7 +1740,8 @@ function Root() {
                 <TimeLeft plan={plan} progress={state.progress} currentMotionStartedTime={currentMotionStartedTime} paused={state.paused} />
                 {fileError && <div className="placement-error" role="alert">{fileError} Open a valid SVG to continue.</div>}
                 {planningError && <div className="placement-error" role="alert">{planningError}</div>}
-                {state.inkJob && <InkJobPanel job={state.inkJob} ready={inkReady} onStart={() => void startInk()} onConfirm={() => void confirmInk()} />}
+                {state.multicolor && !state.inkJob && <div className="ink-caption" role="status">Multicolor mode · use Start multicolor plot above. Close the sequence panel to return to single-pen plotting.</div>}
+                {state.inkJob && <InkJobPanel job={state.inkJob} ready={inkReady && (state.inkJob.mode === "dry-run" || canLive)} starting={firstInkArmed.current} onStart={() => void startInk()} onConfirm={confirmInk} />}
                 <PlotButtons plan={plan} isPlanning={isPlanning || dragging} state={state} driver={driver} blocked={!!planningError || !!fileError || isLoadingFile} />
               </div>
             </div>

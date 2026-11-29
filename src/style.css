@@ -680,3 +680,12 @@ summary:focus {
 .ink-current { background: var(--accent-soft); border-radius: 4px; }
 .ink-job-title { display: flex; justify-content: space-between; font-size: 12px; font-weight: 650; }
 .studio .ink-primary { background: var(--accent-soft); border-color: var(--accent); color: var(--ink); font-weight: 650; }
+
+/* Explicit rotation and change-pen controls */
+.studio .paper-adjustments { grid-template-columns: minmax(0, 1fr); }
+.rotation-title { color: var(--muted); font-size: 11px; margin-bottom: 3px; }
+.rotation-choices { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 4px; }
+.studio .rotation-choices button { min-width: 0; padding: 3px; margin: 0; }
+.ink-change { display: grid; gap: 6px; background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 6px; padding: 9px; font-size: 12px; }
+.ink-change-color { display: flex; align-items: center; gap: 7px; overflow-wrap: anywhere; font-weight: 650; }
+.studio .ink-actions button { flex: 1; }

@@ -123,7 +123,12 @@ export async function startServer(
       res.status(400).send("Plot in progress");
       return;
     }
+    if (req.query.requireDevice === "1" && !ebb) {
+      res.status(409).send("Physical plotter required");
+      return;
+    }
     plotting = true;
+    let completion: "finished" | "cancelled" | null = null;
     controller = new AbortController();
     const { signal } = controller;
     try {
@@ -150,7 +155,7 @@ export async function startServer(
       }
       try {
         const plotEbb = ebb ?? (await EBB.create(createMockSerialPort() as unknown as EBBPort));
-        await doPlot(createPlotter(plotEbb), plan, signal);
+        completion = await doPlot(createPlotter(plotEbb), plan, signal);
         const end = Date.now();
         console.log(`Plot took ${formatDuration((end - begin) / 1000)}`);
       } finally {
@@ -161,6 +166,7 @@ export async function startServer(
     } finally {
       plotting = false;
       controller = null;
+      if (completion) broadcast({ c: completion });
     }
   });
 
@@ -239,7 +245,7 @@ export async function startServer(
     };
   }
 
-  async function doPlot(plotter: Plotter, plan: Plan, signal: AbortSignal): Promise<void> {
+  async function doPlot(plotter: Plotter, plan: Plan, signal: AbortSignal): Promise<"finished" | "cancelled"> {
     const abortPromise = onceAbort(signal); // reuse abort promise
     unpaused = null;
     signalUnpause = null;
@@ -267,12 +273,11 @@ export async function startServer(
         motionIdx += 1;
       }
 
-      broadcast({ c: "finished" });
+      return "finished";
     } catch (err) {
       if (signal.aborted) {
         await plotter.postCancel(firstPenMotion.initialPos);
-        broadcast({ c: "cancelled" });
-        return;
+        return "cancelled";
       }
       throw err; // propagate real errors
     } finally {

@@ -21,7 +21,7 @@ export abstract class BaseDriver {
    */
   public onplan: (plan: Plan) => void = () => {};
 
-  abstract plot(plan: Plan): void | Promise<void>;
+  abstract plot(plan: Plan, requireDevice?: boolean): void | Promise<void>;
   abstract cancel(): void;
   abstract pause(): void;
   abstract resume(): void;
@@ -130,17 +130,17 @@ export class WebSerialDriver extends BaseDriver {
         await this.ebb.setPenHeight(penUpPosition, 1000);
         await this.ebb.command("HM,4000"); // HM returns carriage home without 3rd and 4th arguments
       }
-      this.oncancelled();
-    } else {
-      this.onfinished();
     }
 
     await this.ebb.waitUntilMotorsIdle();
     await this.ebb.disableMotors();
+    if (this._cancelRequested) this.oncancelled();
+    else this.onfinished();
   }
 
   public cancel(): void {
     this._cancelRequested = true;
+    this.resume();
   }
 
   public pause(): void {
@@ -251,8 +251,8 @@ export class SaxiDriver extends BaseDriver {
     });
   }
 
-  public async plot(plan: Plan): Promise<void> {
-    const response = await fetch("/plot", {
+  public async plot(plan: Plan, requireDevice = false): Promise<void> {
+    const response = await fetch(requireDevice ? "/plot?requireDevice=1" : "/plot", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(plan.serialize()),
