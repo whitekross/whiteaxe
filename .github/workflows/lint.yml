@@ -53,6 +53,12 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/whiteaxe-ui" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
           UI_TEST_MODULES="$RUNNER_TEMP/whiteaxe-ui" node tools/ui-smoke.mjs
+      - name: Mock Node live multicolor smoke test
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == '24.x'
+        shell: bash
+        run: |
+          npm run build:ui
+          WHITEAXE_LIVE_TEST=1 UI_TEST_MODULES="$RUNNER_TEMP/whiteaxe-ui" node tools/ui-smoke.mjs
       - name: Upload browser screenshots
         if: always() && matrix.os == 'ubuntu-latest' && matrix.node-version == '24.x'
         uses: actions/upload-artifact@v4

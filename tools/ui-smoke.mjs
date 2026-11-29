@@ -71,6 +71,75 @@ try {
   page = await context.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
   page.setDefaultTimeout(15000);
+  if (process.env.WHITEAXE_LIVE_TEST === "1") {
+    let socket;
+    const requests = [];
+    await page.routeWebSocket("**/chat", (ws) => { socket = ws; });
+    await page.route(/\/plot(?:\?.*)?$/, async (route) => {
+      assert.equal(route.request().method(), "POST");
+      assert.equal(new URL(route.request().url()).searchParams.get("requireDevice"), "1");
+      requests.push(route.request().postDataJSON());
+      await route.fulfill({ status: 200, body: "" });
+    });
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Upload SVG" }).waitFor();
+    for (let attempt = 0; attempt < 50; attempt++) {
+      socket?.send(JSON.stringify({ c: "dev", p: { path: "/dev/ttyMOCK", hardware: "v3" } }));
+      if ((await page.locator(".connection-status").innerText()).includes("Connected")) break;
+      await page.waitForTimeout(100);
+    }
+    assert.match(await page.locator(".connection-status").innerText(), /Connected/);
+    await page.locator('input[type="file"]').setInputFiles("docs/calibration/02-alignment-30mm.svg");
+    await page.locator(".drag-target").waitFor({ state: "hidden" });
+    await idle();
+    await page.locator(".placement-controls select").selectOption("fit");
+    await idle();
+    await page.locator(".ink-settings > summary").click();
+    await page.getByRole("button", { name: "Use stroke layers", exact: true }).click();
+    await idle();
+    const full = await snapshot();
+    const start = page.getByRole("button", { name: "Start multicolor plot", exact: true });
+    assert.equal(await page.getByRole("button", { name: "Plot", exact: true }).count(), 0);
+    assert.equal(await start.isEnabled(), true);
+    await page.locator(".placement-controls select").selectOption("original");
+    await idle();
+    assert.equal(await start.isEnabled(), true);
+    await page.locator(".placement-controls select").selectOption("fit");
+    await idle();
+    const firstInk = await page.locator(".ink-queue .ink-row").first().locator(".layer-swatch").evaluate(el => getComputedStyle(el).backgroundColor);
+    const firstRequest = page.waitForRequest(req => new URL(req.url()).pathname === "/plot");
+    await start.click();
+    await firstRequest;
+    await page.getByText("Plotting this ink.", { exact: false }).waitFor();
+    assert.equal(requests.length, 1);
+    assert.deepEqual(await snapshot(), full.filter(p => p.stroke === firstInk));
+    assert.equal(await page.getByRole("button", { name: "Plot", exact: true }).count(), 0);
+    socket.send(JSON.stringify({ c: "finished" }));
+    await page.getByText("Change pen", { exact: true }).waitFor();
+    await idle();
+    const nextInk = await page.locator(".ink-current .layer-swatch").evaluate(el => getComputedStyle(el).backgroundColor);
+    assert.notEqual(nextInk, firstInk);
+    assert.deepEqual(await snapshot(), full.filter(p => p.stroke === nextInk));
+    assert.equal(requests.length, 1, "no automatic second plot");
+    await page.screenshot({ path: join(output, "13-change-pen.png"), fullPage: true });
+    const secondRequest = page.waitForRequest(req => new URL(req.url()).pathname === "/plot");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await secondRequest;
+    await page.getByText("Plotting this ink.", { exact: false }).waitFor();
+    assert.equal(requests.length, 2);
+    assert.notDeepEqual(requests[0], requests[1]);
+    socket.send(JSON.stringify({ c: "finished" }));
+    await page.getByText("Sequence complete.", { exact: false }).waitFor();
+    await page.getByRole("button", { name: "Close sequence", exact: true }).click();
+    await idle();
+    assert.deepEqual(await snapshot(), full);
+    assert.equal(requests.length, 2);
+    assert.equal(await page.getByRole("button", { name: "Plot", exact: true }).count(), 0);
+    await page.locator(".ink-settings > summary").click();
+    await page.getByRole("button", { name: "Plot", exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+    pass("mock Node live Fit/Original: one plot per ink, no standard Plot in sequence mode, explicit Continue and restored geometry");
+  } else {
   await page.goto(origin, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Upload SVG" }).waitFor();
   pass("application boots in WebSerial mode without hardware");
@@ -319,6 +388,7 @@ try {
   await page.screenshot({ path: join(output, "12-calibration.png"), fullPage: true });
   assert.deepEqual(errors, [], "uncaught browser errors");
   pass("no uncaught browser errors");
+  }
 } catch (error) {
   if (page) await page.screenshot({ path: join(output, "failure.png"), fullPage: true }).catch(() => {});
   throw error;

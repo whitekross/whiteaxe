@@ -582,15 +582,15 @@ function PaperConfig({ state }: { state: State }) {
         </label>
       </div>
       <div className="paper-adjustments">
-        <div className="rotation-control">
-          <div className="rotation-title">Artwork rotation</div>
-          <div className="rotation-choices" role="group" aria-label="Artwork rotation">
+        <fieldset className="rotation-control">
+          <legend className="rotation-title">Artwork rotation</legend>
+          <div className="rotation-choices">
             {[0, 90, 180, 270].map((angle) => (
               <button type="button" key={angle} aria-pressed={state.planOptions.rotateDrawing === angle}
                 onClick={() => dispatch({ type: "SET_PLAN_OPTION", value: { rotateDrawing: angle } })}>{angle}°</button>
             ))}
           </div>
-        </div>
+        </fieldset>
       <label>
         Margin (mm)
         <input
@@ -1395,7 +1395,7 @@ function Root() {
     };
     driver.ondevinfo = (devInfo: DeviceInfo) => {
       dispatch({ type: "SET_DEVICE_INFO", value: devInfo });
-      dispatch({ type: "SET_PLAN_OPTION", value: { hardware: devInfo.hardware } });
+      if (devInfo.hardware) dispatch({ type: "SET_PLAN_OPTION", value: { hardware: devInfo.hardware } });
     };
     driver.onpause = (paused: boolean) => {
       dispatch({ type: "SET_PAUSED", value: paused });
@@ -1498,7 +1498,7 @@ function Root() {
   const inks = useMemo(() => state.paths ? availableInks(state.paths, state.planOptions) : [], [state.paths, state.planOptions]);
   const physicalConnected = !!driver?.connected && (IS_WEB || !!state.deviceInfo?.path);
   const canLive = physicalConnected && !planningError && !fileError;
-  const inkReady = !isPlanning && !planningError && !fileError && !!plan && !isLoadingFile && state.progress === null;
+  const inkReady = !isPlanning && !planningError && !fileError && !!plan && !isLoadingFile && !dragging && state.progress === null;
   const startInk = React.useCallback(async () => {
     const job = state.inkJob;
     if (!job || job.stage !== "ready" || !inkReady || !plan || inkStarting.current) return;
