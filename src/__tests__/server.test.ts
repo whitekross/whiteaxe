@@ -4,6 +4,9 @@ import { afterAll, beforeAll, beforeEach, describe, expect, test, vi } from "vit
 import { AxidrawFast, plan } from "../planning.js";
 import { createMockSerialPort, mockSerialPortInstance } from "./mocks/serialport.js";
 
+const { acquire, release } = vi.hoisted(() => ({ acquire: vi.fn(), release: vi.fn(async () => {}) }));
+vi.mock("../plot-wake-lock.js", () => ({ acquirePlotWakeLock: acquire }));
+
 // Mock SerialPortSerialPort using shared implementation
 vi.mock("../serialport-serialport", () => ({
   SerialPortSerialPort: vi.fn(function SerialPortSerialPort() {
@@ -76,6 +79,9 @@ describe("Plot Endpoint Test Suite", () => {
   beforeEach(async () => {
     await waitForPlottingComplete(server);
     mockSerialPortInstance.clearCommands();
+    acquire.mockReset();
+    release.mockClear();
+    acquire.mockResolvedValue({ release });
   });
 
   describe("Basic Plot Operations", () => {
@@ -88,6 +94,25 @@ describe("Plot Endpoint Test Suite", () => {
       // Check the commands that were sent to the mock serial port
       expect(mockSerialPortInstance.commands.length).toBeGreaterThan(0);
       expect(mockSerialPortInstance.commands).toContain("EM,1,1");
+    });
+  });
+
+  describe("Sleep protection lifecycle", () => {
+    test("acquires before movement and releases after successful completion", async () => {
+      await request(server).post("/plot").send(SIMPLE_PLAN).expect(200);
+      await waitForPlottingComplete(server);
+      expect(acquire).toHaveBeenCalledTimes(1);
+      expect(release).toHaveBeenCalledTimes(1);
+    });
+    test("releases inhibitor when cancelled while acquiring it, without moving", async () => {
+      let unlock!: () => void;
+      acquire.mockImplementationOnce(() => new Promise((resolve) => { unlock = () => resolve({ release }); }));
+      await request(server).post("/plot").send(COMPLEX_PLAN).expect(200);
+      await request(server).post("/cancel").expect(200);
+      unlock();
+      await waitForPlottingComplete(server);
+      expect(release).toHaveBeenCalledTimes(1);
+      expect(mockSerialPortInstance.commands).not.toContain("EM,1,1");
     });
   });
 

@@ -22,6 +22,7 @@ import { type Motion, PenMotion, Plan } from "./planning.js";
 import { SerialPortSerialPort } from "./serialport-serialport.js";
 import * as _self from "./server.js"; // use self-import for test mocking
 import { formatDuration } from "./util.js";
+import { acquirePlotWakeLock } from "./plot-wake-lock.js";
 
 type Com = string;
 
@@ -158,21 +159,12 @@ export async function startServer(
       res.status(200).end();
 
       const begin = Date.now();
-      let wakeLock: { release(): void } | null = null;
-
-      // The wake-lock module is macOS-only.
-      if (process.platform === "darwin") {
-        try {
-          // Dynamically import wake-lock only on macOS
-          const { WakeLock } = await import("wake-lock");
-          wakeLock = new WakeLock("saxi plotting");
-        } catch (_error) {
-          console.warn("Couldn't acquire wake lock. Ensure your machine does not sleep during plotting");
-        }
-      } else {
-        console.log("Wake lock not available on this platform. Ensure your machine does not sleep during plotting");
-      }
+      const wakeLock = await acquirePlotWakeLock();
       try {
+        if (signal.aborted) {
+          completion = "cancelled";
+          return;
+        }
         if (requireDevice && (!physicalDevice || ebb !== physicalDevice)) throw new Error("Physical plotter disconnected before start.");
         const plotEbb = physicalDevice ?? (await EBB.create(createMockSerialPort() as unknown as EBBPort));
         completion = await doPlot(createPlotter(plotEbb), plan, signal);
@@ -181,7 +173,12 @@ export async function startServer(
         console.log(`Plot ${completion} after ${formatDuration((end - begin) / 1000)}${plotId ? ` (ID ${plotId})` : ""}`);
       } finally {
         if (wakeLock) {
-          wakeLock.release();
+          try {
+            await wakeLock.release();
+            console.log("Whiteaxe: sleep protection released.");
+          } catch (error) {
+            console.warn("Whiteaxe: sleep protection cleanup failed:", error);
+          }
         }
       }
     } catch (error) {
@@ -287,7 +284,7 @@ export async function startServer(
   }
 
   async function doPlot(plotter: Plotter, plan: Plan, signal: AbortSignal): Promise<"finished" | "cancelled"> {
-    const abortPromise = onceAbort(signal); // reuse abort promise
+    if (signal.aborted) return "cancelled";
     unpaused = null;
     signalUnpause = null;
     motionIdx = 0;
@@ -297,6 +294,13 @@ export async function startServer(
 
     let penIsUp = true;
     try {
+      if (signal.aborted) {
+        await plotter.postCancel(firstPenMotion.initialPos);
+        return "cancelled";
+      }
+      const abortPromise = onceAbort(signal); // attach only once prePlot is complete
+      // A cancellation can also arrive between motion awaits.
+      void abortPromise.catch(() => {});
       for (const motion of plan.motions) {
         broadcast({ c: "progress", p: { motionIdx, plotId: activePlotId } });
 

@@ -35,6 +35,10 @@ sudo usermod -aG dialout "$USER"
 
 Log out completely and log back in (or reboot); check id -nG again. Do not run the server as root or chmod the device world-writable. If autodetection is unsuccessful, use the actual serial path (example only): node cli.mjs --device /dev/ttyACM0. Verify the correct hardware model and connection status. A connected Node server is not itself proof of an attached plotter; the original server can simulate a plot when no device is attached.
 
+## Linux sleep protection
+
+The Node server automatically acquires a systemd-logind sleep/idle inhibitor before each plot, including paused plots, and releases it after motor cleanup, cancellation or error. No sudo or additional npm dependency is needed on a standard Ubuntu system. During a plot, the terminal reports `Whiteaxe: Linux sleep inhibitor active.` Check with `systemd-inhibit --list` in another terminal. Between colors the inhibitor is released; a screen lock can still occur, and a privileged/forced suspension may bypass inhibition. The protection is best effort: if logind denies access or is absent, the terminal warns you to disable automatic suspension manually. Browser-only WebSerial and standalone CLI plotting are outside this server-side change.
+
 ## Physical checks (operator only)
 
 Use scrap paper, no valuable artwork. Follow the machine's manual for homing, pen mounting and clearance. Make sure the paper is secured, origin is known, arm starts at its configured home and the measured usable X/Y travel fits the paper and the intended drawing. Default pen home is 0,0; do not change it casually. Never move the carriage while motors are engaged. A pen change can disturb the origin because the upstream driver releases motors after each layer. Verify the exact physical starting origin before every live layer; stop if uncertain. Keep hand clear of moving parts and disconnect power if motion becomes unsafe.
