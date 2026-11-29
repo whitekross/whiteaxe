@@ -72,6 +72,7 @@ export async function startServer(
   let motionIdx: number | null = null;
   let currentPlan: Plan | null = null;
   let plotting = false;
+  let executingMotions = false;
   let activePlotId: string | undefined;
   let controller: AbortController | null = null;
   // In-memory receipts survive browser/WebSocket reconnects, not server restarts.
@@ -217,7 +218,9 @@ export async function startServer(
       controller.abort();
       controller = null;
     }
-    ebb?.cancel();
+    // Do not cancel initialization or motor cleanup commands. The abort
+    // signal is checked at the next safe boundary before any drawing motion.
+    if (executingMotions) ebb?.cancel();
     if (unpaused) {
       signalUnpause?.();
       broadcast({ c: "pause", p: { paused: false } });
@@ -298,6 +301,7 @@ export async function startServer(
         await plotter.postCancel(firstPenMotion.initialPos);
         return "cancelled";
       }
+      executingMotions = true;
       const abortPromise = onceAbort(signal); // attach only once prePlot is complete
       // A cancellation can also arrive between motion awaits.
       void abortPromise.catch(() => {});
@@ -320,12 +324,14 @@ export async function startServer(
 
       return "finished";
     } catch (err) {
+      executingMotions = false;
       if (signal.aborted) {
         await plotter.postCancel(firstPenMotion.initialPos);
         return "cancelled";
       }
       throw err; // propagate real errors
     } finally {
+      executingMotions = false;
       motionIdx = null;
       currentPlan = null;
       await plotter.postPlot();
