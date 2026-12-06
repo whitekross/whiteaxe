@@ -699,7 +699,8 @@ function PlanPreview({
   const strokeWidth = state.visualizationOptions.penStrokeWidth * device.stepsPerMm;
   const colorPathsByStrokeOrder = state.visualizationOptions.colorPathsByStrokeOrder;
   const showArtwork = state.visualizationOptions.previewMode === "artwork" && state.progress === null;
-  const selecting = allowDrag && showArtwork && state.planOptions.layerMode === "path" && !!state.paths;
+  const selecting = showArtwork && state.planOptions.layerMode === "path" && !state.inkJob && !!state.paths;
+  const canSelect = allowDrag && selecting;
   const canDrag = allowDrag && showArtwork && !!manual && !!state.paths && !selecting;
   const [marquee, setMarquee] = useState<{ x: number; y: number; endX: number; endY: number } | null>(null);
   const selectionStart = useRef<{ pointer: number; x: number; y: number; index: number | null; additive: boolean } | null>(null);
@@ -732,7 +733,7 @@ function PlanPreview({
               stroke: previewInk(path.stroke, (value) => CSS.supports("color", value)) ?? "#777777",
               strokeWidth: strokeWidth / device.stepsPerMm,
               opacity: selecting && !state.planOptions.selectedPathIndices?.has(path.sourceIndex) ? 0.18 : 1,
-              pointerEvents: selecting ? "stroke" : undefined,
+              pointerEvents: canSelect ? "stroke" : undefined,
               fill: "none",
               strokeLinecap: "round",
               strokeLinejoin: "round",
@@ -741,7 +742,7 @@ function PlanPreview({
         ))}
       </g>
     );
-  }, [showArtwork, state.paths, state.planOptions, strokeWidth, device.stepsPerMm, draft, selecting]);
+  }, [showArtwork, state.paths, state.planOptions, strokeWidth, device.stepsPerMm, draft, selecting, canSelect]);
   const selectionBounds = useMemo(() => {
     if (!showArtwork || !manual || !state.paths) return null;
     return artworkBounds(placeArtwork(state.paths, {
@@ -879,13 +880,14 @@ function PlanPreview({
         width={width}
         height={height}
         viewBox={`0 0 ${ps.size.x} ${ps.size.y}`}
-        className={selecting ? "select-paper" : canDrag ? "manual-paper" : undefined}
+        className={canSelect ? "select-paper" : canDrag ? "manual-paper" : undefined}
         onPointerDown={(e) => {
-          if (selecting && e.button === 0) {
+          if (canSelect && e.button === 0) {
             const p = toPaper(e);
             const source = (e.target as Element).getAttribute("data-source-index");
             selectionStart.current = { pointer: e.pointerId, ...p, index: source === null ? null : Number(source), additive: e.shiftKey };
             e.currentTarget.setPointerCapture(e.pointerId);
+            onDragging(true);
             return;
           }
           if (!canDrag || !manual || e.button !== 0) return;
@@ -913,8 +915,10 @@ function PlanPreview({
             const movedFar = Math.hypot(end.x - start.x, end.y - start.y) > 1;
             const selected = new Set(start.additive ? state.planOptions.selectedPathIndices : []);
             if (movedFar && state.paths) {
-              const minX = Math.min(start.x, end.x), maxX = Math.max(start.x, end.x);
-              const minY = Math.min(start.y, end.y), maxY = Math.max(start.y, end.y);
+              const minX = Math.min(start.x, end.x);
+              const maxX = Math.max(start.x, end.x);
+              const minY = Math.min(start.y, end.y);
+              const maxY = Math.max(start.y, end.y);
               const fragments = placeArtwork(state.paths, { ...state.planOptions, layerMode: "all" });
               const outside = new Set(fragments.filter((path) => path.points.some((p) => p.x < minX || p.x > maxX || p.y < minY || p.y > maxY)).map((path) => path.sourceIndex));
               for (const path of fragments) if (path.points.length > 1 && !outside.has(path.sourceIndex)) selected.add(path.sourceIndex);
@@ -924,6 +928,7 @@ function PlanPreview({
             }
             selectionStart.current = null;
             setMarquee(null);
+            onDragging(false);
             dispatch({ type: "SET_PLAN_OPTION", value: { selectedPathIndices: selected } });
             return;
           }

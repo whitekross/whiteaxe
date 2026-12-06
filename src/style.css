@@ -699,3 +699,5 @@ summary:focus {
 .custom-pen { display: flex; gap: 4px; align-items: center; }
 .studio .custom-pen button { width: auto; margin: 0; min-height: 26px; padding: 3px 6px; }
 .studio .custom-pen button:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; text-align: left; }
+
+.custom-paths { min-width: 0; }
