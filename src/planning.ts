@@ -18,7 +18,10 @@ export interface PlanOptions {
   marginMm: number;
   selectedStrokeLayers: Set<string>;
   selectedGroupLayers: Set<string>;
-  layerMode: "group" | "stroke" | "all";
+  layerMode: "group" | "stroke" | "all" | "path";
+  // Source indices are scoped to the currently imported SVG.
+  selectedPathIndices?: Set<number>;
+  penAssignments?: { name: string; indices: number[] }[];
 
   penUpHeight: number;
   penDownHeight: number;

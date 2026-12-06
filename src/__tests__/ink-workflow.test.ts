@@ -1,7 +1,7 @@
 import type { Path } from "flatten-svg";
 import { describe, expect, it } from "vitest";
 import { placeArtwork } from "../artwork.js";
-import { advanceInkJob, availableInks, createInkJob, inkSelection, moveInk } from "../ink-workflow.js";
+import { advanceInkJob, availableInks, createInkJob, inkSelection, moveInk, inkPlanSelection, restoreInkSelection } from "../ink-workflow.js";
 import { PaperSize } from "../paper-size.js";
 import { defaultPlanOptions, type PlanOptions } from "../planning.js";
 
@@ -71,5 +71,26 @@ describe("guided ink sequence", () => {
     const next = advanceInkJob(advanceInkJob(job, "simulate"), "confirm");
     expect(placeArtwork(paths, { ...options, selectedStrokeLayers: inkSelection(next) })).toEqual(before.filter((p) => p.stroke === "blue"));
     expect(job.originalSelection).toEqual(options.selectedStrokeLayers);
+  });
+});
+
+describe("custom pen assignments", () => {
+  it("uses separate pens for identical colors and preserves source geometry", () => {
+    const artwork = [...paths, { ...paths[0], points: [{ x: 90, y: 80 }, { x: 95, y: 95 }] }];
+    const custom: PlanOptions = { ...options, layerMode: "path", selectedPathIndices: new Set([0, 3]), penAssignments: [
+      { name: "Red fine", indices: [0] }, { name: "Red broad", indices: [3] }, { name: "Mixed pen", indices: [1, 2] },
+    ] };
+    const job = createInkJob(artwork, custom, ["Red broad", "Red fine", "Mixed pen"], "dry-run");
+    const all = placeArtwork(artwork, { ...custom, layerMode: "all" });
+    expect(placeArtwork(artwork, { ...custom, ...inkPlanSelection(job) })).toEqual(all.filter((p) => p.sourceIndex === 3));
+    const next = advanceInkJob(advanceInkJob(job, "simulate"), "confirm");
+    expect(placeArtwork(artwork, { ...custom, ...inkPlanSelection(next) })).toEqual(all.filter((p) => p.sourceIndex === 0));
+    expect(restoreInkSelection(job)).toEqual({ selectedPathIndices: new Set([0, 3]) });
+    expect(job.colors?.get("Red fine")).toBe("red");
+  });
+  it("rejects duplicated paths across pens", () => {
+    expect(() => createInkJob(paths, { ...options, layerMode: "path", penAssignments: [
+      { name: "A", indices: [0, 1] }, { name: "B", indices: [1, 2] },
+    ] }, ["A", "B"], "dry-run")).toThrow("overlapping");
   });
 });

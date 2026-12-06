@@ -61,6 +61,7 @@ GATE 4: approved and merged. CI run 45696276956: 44 automated tests and 19 brows
 
 - On Ubuntu with the actual AxiDraw: connection, pen-up/down, small safe test plot, alignment across colors, manual offsets and boundaries, pause/resume and cancellation behavior.
 - Prevent automatic Linux suspension during active Node plots using a scoped logind inhibitor; verify acquisition, cancellation and release with mocks and on Ubuntu.
+- Operator-requested selection by source path or group and named physical-pen assignments, with color aggregation as the default. Preserve full artwork geometry and explicit pen-change confirmation.
 - Check macOS compatibility separately if hardware/platform available.
 - Compare baseline behavior and verify original features; document calibration and known limits.
 - Provide local install and run instructions, license and attribution.
@@ -69,7 +70,7 @@ GATE 5: operator confirms real-world plotting accuracy and release readiness.
 
 ## Phase 6 — Plot Sessions (planned, after Gate 5)
 
-- 6A: save/load artwork, settings and the exact planned job locally.
+- 6A: save/load artwork, settings, custom pen assignments and the exact planned job locally.
 - 6B: persist confirmed ink completion and recover interrupted multicolor sessions without automatic motion.
 - 6C: investigate physically confirmed pen-up checkpoints, remaining-path preview and explicit safe restart inside a layer. A queued or transmitted motion is not a confirmed physical checkpoint; verify origin and paper alignment.
 

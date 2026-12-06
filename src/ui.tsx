@@ -18,7 +18,8 @@ import React, {
 } from "react";
 import { createRoot } from "react-dom/client";
 import { artworkBounds, centerManual, layerStrokes, manualDimensions, manualPlacementError, placeArtwork, previewInk, startManual } from "./artwork.js";
-import { advanceInkJob, availableInks, createInkJob, type InkEvent, type InkJob, type InkMode, inkSelection, moveInk } from "./ink-workflow.js";
+import { advanceInkJob, availableInks, createInkJob, type InkEvent, type InkJob, type InkMode, inkPlanSelection, restoreInkSelection, moveInk } from "./ink-workflow.js";
+import { assignPaths, renamePen, togglePaths } from "./pen-assignments.js";
 import { PaperSize } from "./paper-size.js";
 import { Device, defaultPlanOptions, Plan, type ManualPlacement, type PlanOptions, type TransferredMotion, XYMotion } from "./planning.js";
 import useComponentSize from "./useComponentSize.js";
@@ -70,6 +71,9 @@ initialState.planOptions.paperSize = new PaperSize(initialState.planOptions.pape
 // Layer Sets are rebuilt on SVG import.
 initialState.planOptions.selectedStrokeLayers = new Set();
 initialState.planOptions.selectedGroupLayers = new Set();
+initialState.planOptions.selectedPathIndices = new Set();
+initialState.planOptions.penAssignments = [];
+if (initialState.planOptions.layerMode === "path") initialState.planOptions.layerMode = "stroke";
 
 type State = typeof initialState;
 
@@ -112,7 +116,7 @@ function reducer(state: State, action: Action): State {
     case "START_INK_JOB": {
       if (!state.paths || !state.multicolor || state.inkJob || state.progress !== null) return state;
       const inkJob = createInkJob(state.paths, state.planOptions, action.inks, action.mode);
-      return { ...state, inkJob, planOptions: { ...state.planOptions, selectedStrokeLayers: inkSelection(inkJob) } };
+      return { ...state, inkJob, planOptions: { ...state.planOptions, ...inkPlanSelection(inkJob) } };
     }
     case "INK_EVENT": {
       if (!state.inkJob) return state;
@@ -121,12 +125,12 @@ function reducer(state: State, action: Action): State {
       return {
         ...state,
         inkJob,
-        planOptions: inkJob.index === state.inkJob.index ? state.planOptions : { ...state.planOptions, selectedStrokeLayers: inkSelection(inkJob) },
+        planOptions: inkJob.index === state.inkJob.index ? state.planOptions : { ...state.planOptions, ...inkPlanSelection(inkJob) },
       };
     }
     case "END_INK_JOB":
       if (!state.inkJob || state.inkJob.stage === "running" || state.progress !== null) return state;
-      return { ...state, inkJob: null, planOptions: { ...state.planOptions, selectedStrokeLayers: state.inkJob.originalSelection } };
+      return { ...state, inkJob: null, planOptions: { ...state.planOptions, ...restoreInkSelection(state.inkJob) } };
     case "SET_PLAN_OPTION":
       if (state.inkJob) {
         if (action.value.hardware && action.value.hardware !== state.planOptions.hardware) {
@@ -161,7 +165,7 @@ function reducer(state: State, action: Action): State {
         multicolor: false,
         groupLayers,
         strokeLayers,
-        planOptions: { ...state.planOptions, selectedStrokeLayers, selectedGroupLayers, layerMode },
+        planOptions: { ...state.planOptions, selectedStrokeLayers, selectedGroupLayers, layerMode, selectedPathIndices: new Set<number>(), penAssignments: [] },
       };
     }
     case "SET_PROGRESS":
@@ -275,7 +279,7 @@ const setPaths = (paths: Path[]): Action => {
     strokes.add(path.stroke);
     groups.add(path.groupId);
   }
-  const layerMode = groups.size > 1 ? "group" : "stroke";
+  const layerMode = "stroke";
   const groupLayers = Array.from(groups).sort();
   const strokeLayers = Array.from(strokes).sort();
   return {
@@ -695,7 +699,10 @@ function PlanPreview({
   const strokeWidth = state.visualizationOptions.penStrokeWidth * device.stepsPerMm;
   const colorPathsByStrokeOrder = state.visualizationOptions.colorPathsByStrokeOrder;
   const showArtwork = state.visualizationOptions.previewMode === "artwork" && state.progress === null;
-  const canDrag = allowDrag && showArtwork && !!manual && !!state.paths;
+  const selecting = allowDrag && showArtwork && state.planOptions.layerMode === "path" && !!state.paths;
+  const canDrag = allowDrag && showArtwork && !!manual && !!state.paths && !selecting;
+  const [marquee, setMarquee] = useState<{ x: number; y: number; endX: number; endY: number } | null>(null);
+  const selectionStart = useRef<{ pointer: number; x: number; y: number; index: number | null; additive: boolean } | null>(null);
   const toPaper = (e: React.PointerEvent<SVGSVGElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
     return { x: (e.clientX - rect.left) * ps.size.x / rect.width, y: (e.clientY - rect.top) * ps.size.y / rect.height };
@@ -716,13 +723,16 @@ function PlanPreview({
     return (
       <g>
         <title>Artwork preview before path optimization</title>
-        {placeArtwork(state.paths, draft ? { ...state.planOptions, manualPlacement: draft } : state.planOptions).map((path) => (
+        {placeArtwork(state.paths, selecting ? { ...state.planOptions, layerMode: "all" } : draft ? { ...state.planOptions, manualPlacement: draft } : state.planOptions).map((path) => (
           <path
             key={`${path.sourceIndex}:${path.fragmentIndex}`}
+            data-source-index={path.sourceIndex}
             d={path.points.map(({ x, y }, i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ")}
             style={{
               stroke: previewInk(path.stroke, (value) => CSS.supports("color", value)) ?? "#777777",
               strokeWidth: strokeWidth / device.stepsPerMm,
+              opacity: selecting && !state.planOptions.selectedPathIndices?.has(path.sourceIndex) ? 0.18 : 1,
+              pointerEvents: selecting ? "stroke" : undefined,
               fill: "none",
               strokeLinecap: "round",
               strokeLinejoin: "round",
@@ -731,7 +741,7 @@ function PlanPreview({
         ))}
       </g>
     );
-  }, [showArtwork, state.paths, state.planOptions, strokeWidth, device.stepsPerMm, draft]);
+  }, [showArtwork, state.paths, state.planOptions, strokeWidth, device.stepsPerMm, draft, selecting]);
   const selectionBounds = useMemo(() => {
     if (!showArtwork || !manual || !state.paths) return null;
     return artworkBounds(placeArtwork(state.paths, {
@@ -869,8 +879,15 @@ function PlanPreview({
         width={width}
         height={height}
         viewBox={`0 0 ${ps.size.x} ${ps.size.y}`}
-        className={canDrag ? "manual-paper" : undefined}
+        className={selecting ? "select-paper" : canDrag ? "manual-paper" : undefined}
         onPointerDown={(e) => {
+          if (selecting && e.button === 0) {
+            const p = toPaper(e);
+            const source = (e.target as Element).getAttribute("data-source-index");
+            selectionStart.current = { pointer: e.pointerId, ...p, index: source === null ? null : Number(source), additive: e.shiftKey };
+            e.currentTarget.setPointerCapture(e.pointerId);
+            return;
+          }
           if (!canDrag || !manual || e.button !== 0) return;
           const p = toPaper(e);
           if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return;
@@ -880,20 +897,47 @@ function PlanPreview({
           onDragging(true);
         }}
         onPointerMove={(e) => {
+          const start = selectionStart.current;
+          if (start?.pointer === e.pointerId) {
+            const p = toPaper(e);
+            setMarquee({ x: start.x, y: start.y, endX: p.x, endY: p.y });
+            return;
+          }
           const next = moved(e);
           if (next) setDraft(next);
         }}
         onPointerUp={(e) => {
+          const start = selectionStart.current;
+          if (start?.pointer === e.pointerId) {
+            const end = toPaper(e);
+            const movedFar = Math.hypot(end.x - start.x, end.y - start.y) > 1;
+            const selected = new Set(start.additive ? state.planOptions.selectedPathIndices : []);
+            if (movedFar && state.paths) {
+              const minX = Math.min(start.x, end.x), maxX = Math.max(start.x, end.x);
+              const minY = Math.min(start.y, end.y), maxY = Math.max(start.y, end.y);
+              const fragments = placeArtwork(state.paths, { ...state.planOptions, layerMode: "all" });
+              const outside = new Set(fragments.filter((path) => path.points.some((p) => p.x < minX || p.x > maxX || p.y < minY || p.y > maxY)).map((path) => path.sourceIndex));
+              for (const path of fragments) if (path.points.length > 1 && !outside.has(path.sourceIndex)) selected.add(path.sourceIndex);
+            } else if (start.index !== null) {
+              if (start.additive && selected.has(start.index)) selected.delete(start.index);
+              else selected.add(start.index);
+            }
+            selectionStart.current = null;
+            setMarquee(null);
+            dispatch({ type: "SET_PLAN_OPTION", value: { selectedPathIndices: selected } });
+            return;
+          }
           const next = moved(e);
           if (next) dispatch({ type: "SET_PLAN_OPTION", value: { manualPlacement: next } });
           stopDrag();
         }}
-        onPointerCancel={stopDrag}
-        onLostPointerCapture={stopDrag}
+        onPointerCancel={() => { selectionStart.current = null; setMarquee(null); stopDrag(); }}
+        onLostPointerCapture={() => { selectionStart.current = null; setMarquee(null); stopDrag(); }}
       >
         <title>{showArtwork ? "Artwork preview" : "Plot preview"}</title>
         {showArtwork ? memoizedArtwork : memoizedPlanPreview}
         {margins}
+        {marquee && <rect x={Math.min(marquee.x, marquee.endX)} y={Math.min(marquee.y, marquee.endY)} width={Math.abs(marquee.endX - marquee.x)} height={Math.abs(marquee.endY - marquee.y)} fill="#4879bc22" stroke="#4879bc" vectorEffect="non-scaling-stroke" pointerEvents="none" />}
         {selectionBounds && (
           <g className="selection-bounds" pointerEvents="none">
             <rect
@@ -924,6 +968,77 @@ function PlanLoader({ isLoadingFile, isPlanning }: { isLoadingFile: boolean; isP
   return null;
 }
 
+function CustomPathSelector({ state }: { state: State }) {
+  const dispatch = useContext(DispatchContext);
+  const [name, setName] = useState("");
+  const [renameFrom, setRenameFrom] = useState<string | null>(null);
+  const paths = state.paths ?? [];
+  const selected = state.planOptions.selectedPathIndices ?? new Set<number>();
+  const pens = state.planOptions.penAssignments ?? [];
+  const groups = useMemo(() => {
+    const result = new Map<string, number[]>();
+    state.paths?.forEach((path, index) => {
+      if (path.points.length < 2) return;
+      const group = result.get(path.groupId) ?? [];
+      group.push(index);
+      result.set(path.groupId, group);
+    });
+    return result;
+  }, [state.paths]);
+  const owners = new Map(pens.flatMap((pen) => pen.indices.map((index) => [index, pen.name] as const)));
+  const update = (value: Partial<PlanOptions>) => dispatch({ type: "SET_PLAN_OPTION", value });
+  return (
+    <div className="custom-paths">
+      <div className="ink-caption">Click a path on the Artwork canvas, Shift-click to toggle, or drag a rectangle around whole paths. Dimmed paths will not plot in single-pen mode.</div>
+      <div className="layer-toolbar">
+        <span className="layer-heading">{selected.size} paths selected</span>
+        <div className="layer-actions">
+          <button type="button" onClick={() => update({ selectedPathIndices: new Set([...groups.values()].flat()) })}>All</button>
+          <button type="button" onClick={() => update({ selectedPathIndices: new Set() })}>None</button>
+        </div>
+      </div>
+      <div className="layer-list path-tree">
+        {[...groups].map(([group, indices]) => (
+          <details key={group}>
+            <summary>{group || "(ungrouped)"} · {indices.filter((i) => selected.has(i)).length}/{indices.length}</summary>
+            <label className="layer-row">
+              <input type="checkbox" checked={indices.every((i) => selected.has(i))} onChange={(e) => update({ selectedPathIndices: togglePaths(selected, indices, e.target.checked) })} />
+              Select group {group || "(ungrouped)"}
+            </label>
+            {indices.map((index) => (
+              <label className="layer-row" key={index}>
+                <input type="checkbox" checked={selected.has(index)} onChange={(e) => update({ selectedPathIndices: togglePaths(selected, [index], e.target.checked) })} />
+                <span className="layer-swatch" style={{ backgroundColor: previewInk(paths[index].stroke, (v) => CSS.supports("color", v)) ?? "#777777" }} />
+                <span className="layer-name">Path {index + 1}{owners.has(index) ? ` · ${owners.get(index)}` : ""}</span>
+              </label>
+            ))}
+          </details>
+        ))}
+      </div>
+      <div className="pen-assignments">
+        <strong>Pen assignments</strong>
+        <div className="ink-caption">{owners.size} assigned · {Math.max(0, [...groups.values()].flat().length - owners.size)} unassigned. Unassigned paths are omitted from the guided sequence.</div>
+        <label>Pen name (e.g. Black 0.45 mm)
+          <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
+        </label>
+        <button type="button" disabled={!name.trim() || (renameFrom ? pens.some((pen) => pen.name === name.trim()) : !selected.size)} onClick={() => {
+          update({ penAssignments: renameFrom ? renamePen(pens, renameFrom, name) : assignPaths(pens, name, selected) });
+          setName(""); setRenameFrom(null);
+        }}>{renameFrom ? "Save pen name" : "Assign to pen"}</button>
+        {renameFrom && <button type="button" onClick={() => { setRenameFrom(null); setName(""); }}>Cancel rename</button>}
+        <div className="ink-caption">Assigning a path to another pen moves it, never duplicates it. Enter an existing name to add paths to that pen.</div>
+        {pens.map((pen) => (
+          <div className="custom-pen" key={pen.name}>
+            <button type="button" title="Select assigned paths" onClick={() => update({ selectedPathIndices: new Set(pen.indices) })}>{pen.name} · {pen.indices.length}</button>
+            <button type="button" aria-label={`Rename ${pen.name}`} onClick={() => { setRenameFrom(pen.name); setName(pen.name); }}>Rename</button>
+            <button type="button" aria-label={`Remove ${pen.name}`} onClick={() => update({ penAssignments: pens.filter((p) => p.name !== pen.name) })}>×</button>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function LayerSelector({ state }: { state: State }) {
   const dispatch = useContext(DispatchContext);
   const { layerMode } = state.planOptions;
@@ -934,6 +1049,7 @@ function LayerSelector({ state }: { state: State }) {
     () => new Map(layers.map((layer) => [layer, layerStrokes(state.paths ?? [], layerMode, layer)])),
     [layers, state.paths, layerMode],
   );
+  if (layerMode === "path") return <CustomPathSelector state={state} />;
   if (layers.length === 0 || layerMode === "all") return null;
 
   const setLayers = (next: Set<string>) => {
@@ -994,16 +1110,16 @@ function LayerSelector({ state }: { state: State }) {
   );
 }
 
-function InkQueueSetup({ inks, canLive, disabled, onLive }: { inks: string[]; canLive: boolean; disabled: boolean; onLive: (inks: string[]) => void }) {
+function InkQueueSetup({ inks, colors, canLive, disabled, onLive }: { inks: string[]; colors: Map<string, string>; canLive: boolean; disabled: boolean; onLive: (inks: string[]) => void }) {
   const dispatch = useContext(DispatchContext);
   const [order, setOrder] = useState(inks);
   return (
     <div className="ink-queue">
-      <div className="ink-caption">Choose the order of the selected source colors.</div>
+      <div className="ink-caption">Choose the order of the physical pens.</div>
       {order.map((ink, index) => (
         <div className="ink-row" key={ink}>
           <span className="ink-number">{index + 1}</span>
-          <span className="layer-swatch" style={{ backgroundColor: previewInk(ink, (v) => CSS.supports("color", v)) ?? "#777777" }} />
+          <span className="layer-swatch" style={{ backgroundColor: previewInk(colors.get(ink) ?? ink, (v) => CSS.supports("color", v)) ?? "#777777" }} />
           <span className="ink-name" title={ink}>{ink || "Unknown stroke"}</span>
           <button type="button" aria-label={`Move ${ink} up`} disabled={index === 0 || disabled} onClick={() => setOrder(moveInk(order, index, -1))}>↑</button>
           <button type="button" aria-label={`Move ${ink} down`} disabled={index === order.length - 1 || disabled} onClick={() => setOrder(moveInk(order, index, 1))}>↓</button>
@@ -1028,7 +1144,7 @@ function InkJobPanel({ job, ready, onStart, onConfirm, starting, connected }: { 
       {job.inks.map((ink, i) => (
         <div key={ink} className={`ink-row ${i === job.index ? "ink-current" : ""}`}>
           <span className="ink-number">{i < job.index || job.stage === "complete" ? "✓" : i + 1}</span>
-          <span className="layer-swatch" style={{ backgroundColor: previewInk(ink, (v) => CSS.supports("color", v)) ?? "#777777" }} />
+          <span className="layer-swatch" style={{ backgroundColor: previewInk(job.colors?.get(ink) ?? ink, (v) => CSS.supports("color", v)) ?? "#777777" }} />
           <span className="ink-name" title={ink}>{ink || "Unknown stroke"}</span>
         </div>
       ))}
@@ -1036,7 +1152,7 @@ function InkJobPanel({ job, ready, onStart, onConfirm, starting, connected }: { 
         {job.mode === "live" ? (
           <div className="ink-change" role="status">
             <strong>{starting ? "Preparing first ink…" : job.index === 0 ? "Ready to plot" : "Change pen"}</strong>
-            <div className="ink-change-color"><span className="layer-swatch" style={{ backgroundColor: previewInk(current, (v) => CSS.supports("color", v)) ?? "#777777" }} />{current || "Unknown stroke"}</div>
+            <div className="ink-change-color"><span className="layer-swatch" style={{ backgroundColor: previewInk(job.colors?.get(current) ?? current, (v) => CSS.supports("color", v)) ?? "#777777" }} />{current || "Unknown stroke"}</div>
             <div>Wait until the machine is fully stopped. Insert this pen and verify the origin and paper alignment.</div>
           </div>
         ) : <div className="ink-caption">Only this ink is selected in the real artwork and motion preview.</div>}
@@ -1091,7 +1207,7 @@ function PlotButtons({
         <button
           type="button"
           className={`plot-button ${state.progress !== null ? "plot-button--plotting" : ""}`}
-          disabled={blocked || !driver?.connected || plan === null || state.progress !== null || (state.planOptions.layerMode === "group" && state.planOptions.selectedGroupLayers.size === 0) || (state.planOptions.layerMode === "stroke" && state.planOptions.selectedStrokeLayers.size === 0)}
+          disabled={blocked || !driver?.connected || plan === null || state.progress !== null || (state.planOptions.layerMode === "group" && state.planOptions.selectedGroupLayers.size === 0) || (state.planOptions.layerMode === "stroke" && state.planOptions.selectedStrokeLayers.size === 0) || (state.planOptions.layerMode === "path" && !state.planOptions.selectedPathIndices?.size)}
           onClick={() => plan && plot(plan)}
         >
           {plan && state.progress !== null ? "Plotting..." : "Plot"}
@@ -1380,7 +1496,8 @@ function Root() {
   const panStart = useRef<{ x: number; y: number; left: number; top: number } | null>(null);
 
   useEffect(() => {
-    window.localStorage.setItem("planOptions", JSON.stringify(state.planOptions));
+    const { selectedPathIndices: _indices, penAssignments: _pens, ...settings } = state.planOptions;
+    window.localStorage.setItem("planOptions", JSON.stringify(settings));
   }, [state.planOptions]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies(setPlan): React setters are stable
@@ -1504,6 +1621,10 @@ function Root() {
 
   const locked = state.progress !== null || dragging || !!state.inkJob || isLoadingFile;
   const inks = useMemo(() => state.paths ? availableInks(state.paths, state.planOptions) : [], [state.paths, state.planOptions]);
+  const inkColors = useMemo(() => new Map((state.planOptions.penAssignments ?? []).map((pen) => {
+    const colors = new Set(pen.indices.map((index) => state.paths?.[index]?.stroke ?? ""));
+    return [pen.name, colors.size === 1 ? [...colors][0] : ""];
+  })), [state.planOptions.penAssignments, state.paths]);
   const physicalConnected = !!driver?.connected && (IS_WEB || !!state.deviceInfo?.path);
   const canLive = physicalConnected && !planningError && !fileError;
   const inkReady = !isPlanning && !planningError && !fileError && !!plan && !isLoadingFile && !dragging && state.progress === null;
@@ -1674,7 +1795,7 @@ function Root() {
                 width: Math.max(previewSize.width, viewport.width * zoom + 88),
                 height: Math.max(previewSize.height, viewport.height * zoom + 88),
               }}>
-                <PlanPreview state={state} previewSize={{ width: viewport.width * zoom, height: viewport.height * zoom }} plan={plan} onDragging={setDragging} allowDrag={!panMode && !state.inkJob && !isLoadingFile} />
+                <PlanPreview state={state} previewSize={{ width: viewport.width * zoom, height: viewport.height * zoom }} plan={plan} onDragging={setDragging} allowDrag={!panMode && !state.inkJob && !isLoadingFile && state.progress === null} />
                 <PlanLoader isPlanning={isPlanning} isLoadingFile={isLoadingFile} />
                 {showDragTarget && (
                   <div className="drag-target">
@@ -1691,7 +1812,7 @@ function Root() {
             <footer className="canvas-status">
               <span>{paper.x.toFixed(1)} × {paper.y.toFixed(1)} mm</span>
               <span>{state.paths ? `${state.paths.length} source paths` : "No artwork"}</span>
-              <span>{panMode ? "Pan view" : state.planOptions.manualPlacement ? "Drag to position" : "Fit / original placement"}</span>
+              <span>{panMode ? "Pan view" : state.planOptions.layerMode === "path" ? "Select paths · Shift to add" : state.planOptions.manualPlacement ? "Drag to position" : "Fit / original placement"}</span>
             </footer>
           </section>
           <aside className="control-panel" aria-label="Inspector">
@@ -1707,7 +1828,14 @@ function Root() {
                 </section>
                 <section className="inspector-section">
                   <div className="section-header">Layers</div>
-                  <div className="section-body"><LayerSelector state={state} /></div>
+                  <div className="section-body">
+                    <label>Selection mode
+                      <select value={state.planOptions.layerMode} onChange={(e) => dispatch({ type: "SET_PLAN_OPTION", value: { layerMode: e.target.value as PlanOptions["layerMode"] } })}>
+                        <option value="stroke">By color</option><option value="group">By group</option><option value="path">Custom paths</option>
+                      </select>
+                    </label>
+                    <LayerSelector state={state} />
+                  </div>
                 </section>
                 <details className="inspector-section advanced-settings">
                   <summary className="section-header">Advanced settings</summary>
@@ -1733,12 +1861,12 @@ function Root() {
                 <details className="inspector-section ink-settings" open={state.multicolor} onToggle={(e) => dispatch({ type: "SET_MULTICOLOR", value: e.currentTarget.open })}>
                   <summary className="section-header">Multicolor sequence</summary>
                   <div className="section-body">
-                    {state.planOptions.layerMode !== "stroke" ? (
+                    {state.planOptions.layerMode !== "stroke" && state.planOptions.layerMode !== "path" ? (
                       <div className="ink-caption">Choose stroke layers for pen changes. Mixed groups are not treated as one ink.
                         <button type="button" disabled={locked} onClick={() => dispatch({ type: "SET_PLAN_OPTION", value: { layerMode: "stroke" } })}>Use stroke layers</button>
                       </div>
-                    ) : inks.length < 2 ? <div className="ink-caption">Select at least two drawable colors.</div> : (
-                      <InkQueueSetup key={JSON.stringify(inks)} inks={inks} canLive={canLive} onLive={prepareLive} disabled={locked || isPlanning || !!planningError || !!fileError || isLoadingFile} />
+                    ) : inks.length < 2 ? <div className="ink-caption">Select at least two drawable colors or create two pen assignments.</div> : (
+                      <InkQueueSetup key={JSON.stringify(inks)} inks={inks} colors={state.planOptions.layerMode === "path" ? inkColors : new Map()} canLive={canLive} onLive={prepareLive} disabled={locked || isPlanning || !!planningError || !!fileError || isLoadingFile} />
                     )}
                   </div>
                 </details>

@@ -690,3 +690,12 @@ summary:focus {
 .ink-change { display: grid; gap: 6px; background: var(--accent-soft); border: 1px solid var(--accent); border-radius: 6px; padding: 9px; font-size: 12px; }
 .ink-change-color { display: flex; align-items: center; gap: 7px; overflow-wrap: anywhere; font-weight: 650; }
 .studio .section-body .ink-actions button { flex: 1; }
+
+.select-paper { cursor: crosshair; touch-action: none; }
+.path-tree details > summary { cursor: pointer; padding: 5px 4px; font-size: 12px; }
+.path-tree details > .layer-row { padding-left: 12px; }
+.pen-assignments { display: grid; gap: 5px; margin-top: 10px; }
+.studio .pen-assignments input[type="text"] { width: 100%; min-width: 0; box-sizing: border-box; }
+.custom-pen { display: flex; gap: 4px; align-items: center; }
+.studio .custom-pen button { width: auto; margin: 0; min-height: 26px; padding: 3px 6px; }
+.studio .custom-pen button:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; text-align: left; }

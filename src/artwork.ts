@@ -118,6 +118,7 @@ export function placeArtwork(inPaths: Path[], options: PlanOptions): PlacedPath[
   return inPaths.flatMap((path, sourceIndex) => {
     if (options.layerMode === "group" && !options.selectedGroupLayers.has(path.groupId)) return [];
     if (options.layerMode === "stroke" && !options.selectedStrokeLayers.has(path.stroke)) return [];
+    if (options.layerMode === "path" && !options.selectedPathIndices?.has(sourceIndex)) return [];
     // Clip each source path separately so splits and removals never shift layer identity.
     const fragments =
       !options.manualPlacement && !options.fitPage && options.cropToMargins
