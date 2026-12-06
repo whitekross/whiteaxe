@@ -396,6 +396,44 @@ try {
   await idle();
   const pathGeometry = await snapshot();
   await page.getByLabel("Selection mode").selectOption("path");
+  await idle();
+  const paper = page.locator(".preview > svg.select-paper");
+  const pointOnPath = (index) => paper.locator(`path[data-source-index="${index}"]`).first().evaluate(path => {
+    const p = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(path.getScreenCTM());
+    return { x: p.x, y: p.y };
+  });
+  const a = await pointOnPath(0);
+  const b = await pointOnPath(4);
+  await page.mouse.click(a.x, a.y);
+  await idle();
+  assert.equal(await page.locator(".custom-paths .layer-heading").innerText(), "1 paths selected");
+  await page.keyboard.down("Shift");
+  await page.mouse.click(b.x, b.y);
+  await page.keyboard.up("Shift");
+  await idle();
+  assert.equal(await page.locator(".custom-paths .layer-heading").innerText(), "2 paths selected");
+  const selectedSources = () => paper.locator("path[data-source-index]").evaluateAll(paths =>
+    paths.filter(p => getComputedStyle(p).opacity === "1").map(p => Number(p.dataset.sourceIndex)));
+  assert.deepEqual(await selectedSources(), [0, 4]);
+  const rectangle = await paper.evaluate(svg => {
+    const boxes = [0, 1].map(i => svg.querySelector(`path[data-source-index="${i}"]`).getBBox());
+    const minX = Math.min(...boxes.map(b => b.x)) - 2;
+    const minY = Math.min(...boxes.map(b => b.y)) - 2;
+    const maxX = Math.max(...boxes.map(b => b.x + b.width)) + 2;
+    const maxY = Math.max(...boxes.map(b => b.y + b.height)) + 2;
+    const matrix = svg.getScreenCTM();
+    const p = new DOMPoint(minX, minY).matrixTransform(matrix);
+    const q = new DOMPoint(maxX, maxY).matrixTransform(matrix);
+    return { x: p.x, y: p.y, endX: q.x, endY: q.y };
+  });
+  await page.mouse.move(rectangle.x, rectangle.y);
+  await page.mouse.down();
+  await page.mouse.move(rectangle.endX, rectangle.endY, { steps: 8 });
+  await page.mouse.up();
+  await idle();
+  assert.deepEqual(await selectedSources(), [0, 1]);
+  await page.getByRole("button", { name: "None", exact: true }).click();
+  pass("canvas click, Shift-click and whole-path marquee use stable source identities");
   await page.locator(".path-tree summary").filter({ hasText: /^warm/ }).click();
   await page.getByLabel("Select group warm").check();
   await page.getByLabel("Pen name (e.g. Black 0.45 mm)").fill("Broad pen");
