@@ -14,12 +14,14 @@ export interface ManualPlacement {
 export interface PlanOptions {
   // Absent preserves the original fitPage / cropToMargins behavior.
   manualPlacement?: ManualPlacement;
-  machineTravel?: Vec2;
   paperSize: PaperSize;
   marginMm: number;
   selectedStrokeLayers: Set<string>;
   selectedGroupLayers: Set<string>;
-  layerMode: "group" | "stroke" | "all";
+  layerMode: "group" | "stroke" | "all" | "path";
+  // Source indices are scoped to the currently imported SVG.
+  selectedPathIndices?: Set<number>;
+  penAssignments?: { name: string; indices: number[] }[];
 
   penUpHeight: number;
   penDownHeight: number;

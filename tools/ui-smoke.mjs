@@ -71,6 +71,107 @@ try {
   page = await context.newPage();
   page.on("pageerror", (error) => errors.push(error.message));
   page.setDefaultTimeout(15000);
+  if (process.env.WHITEAXE_LIVE_TEST === "1") {
+    let socket;
+    const requests = [];
+    const receipts = new Map();
+    let failStatusOnce = false;
+    await page.routeWebSocket("**/chat", (ws) => {
+      socket = ws;
+      ws.send(JSON.stringify({ c: "dev", p: { path: "/dev/ttyMOCK", hardware: "v3" } }));
+    });
+    await page.route(/\/plot\/status\?plotId=/, async (route) => {
+      if (failStatusOnce) { failStatusOnce = false; await route.abort(); return; }
+      const plotId = new URL(route.request().url()).searchParams.get("plotId");
+      const status = receipts.get(plotId);
+      await route.fulfill({ status: status ? 200 : 404, json: { plotId, status: status || "unknown" } });
+    });
+    await page.route(/\/plot(?:\?.*)?$/, async (route) => {
+      assert.equal(route.request().method(), "POST");
+      assert.equal(new URL(route.request().url()).searchParams.get("requireDevice"), "1");
+      const plotId = new URL(route.request().url()).searchParams.get("plotId");
+      assert.match(plotId, /^[a-f0-9]{32}$/);
+      assert.equal(receipts.has(plotId), false);
+      receipts.set(plotId, "running");
+      requests.push(route.request().postDataJSON());
+      await route.fulfill({ status: 200, body: "" });
+    });
+    await page.goto(origin, { waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Upload SVG" }).waitFor();
+    for (let attempt = 0; attempt < 50; attempt++) {
+      socket?.send(JSON.stringify({ c: "dev", p: { path: "/dev/ttyMOCK", hardware: "v3" } }));
+      if ((await page.locator(".connection-status").innerText()).includes("Connected")) break;
+      await page.waitForTimeout(100);
+    }
+    assert.match(await page.locator(".connection-status").innerText(), /Connected/);
+    await page.locator('input[type="file"]').setInputFiles("docs/calibration/02-alignment-30mm.svg");
+    await page.locator(".drag-target").waitFor({ state: "hidden" });
+    await idle();
+    await page.locator(".placement-controls select").selectOption("fit");
+    await idle();
+    await page.locator(".ink-settings > summary").click();
+    await page.getByLabel("Selection mode").selectOption("stroke");
+    await idle();
+    const full = await snapshot();
+    const start = page.getByRole("button", { name: "Start multicolor plot", exact: true });
+    assert.equal(await page.getByRole("button", { name: "Plot", exact: true }).count(), 0);
+    assert.equal(await start.isEnabled(), true);
+    await page.locator(".placement-controls select").selectOption("original");
+    await idle();
+    assert.equal(await start.isEnabled(), true);
+    await page.locator(".placement-controls select").selectOption("fit");
+    await idle();
+    const firstInk = await page.locator(".ink-queue .ink-row").first().locator(".layer-swatch").evaluate(el => getComputedStyle(el).backgroundColor);
+    const firstRequest = page.waitForRequest(req => new URL(req.url()).pathname === "/plot");
+    await start.click();
+    await firstRequest;
+    await page.getByText("Plotting this ink.", { exact: false }).waitFor();
+    assert.equal(requests.length, 1);
+    assert.deepEqual(await snapshot(), full.filter(p => p.stroke === firstInk));
+    assert.equal(await page.getByRole("button", { name: "Plot", exact: true }).count(), 0);
+    // A stale WebSocket completion must not advance the receipt-controlled job.
+    socket.send(JSON.stringify({ c: "finished", p: { plotId: [...receipts.keys()][0] } }));
+    await page.waitForTimeout(1200);
+    assert.equal(await page.getByText("Change pen", { exact: true }).count(), 0);
+    failStatusOnce = true;
+    await socket.close();
+    await page.getByText("Connection lost.", { exact: false }).waitFor();
+    receipts.set([...receipts.keys()][0], "finished");
+    // No WebSocket finish event is delivered for this actual completion.
+    await page.getByText("Change pen", { exact: true }).waitFor();
+    await idle();
+    const nextInk = await page.locator(".ink-current .layer-swatch").evaluate(el => getComputedStyle(el).backgroundColor);
+    assert.notEqual(nextInk, firstInk);
+    assert.deepEqual(await snapshot(), full.filter(p => p.stroke === nextInk));
+    assert.equal(requests.length, 1, "no automatic second plot");
+    await page.screenshot({ path: join(output, "13-change-pen.png"), fullPage: true });
+    await page.getByRole("button", { name: "Continue", exact: true }).waitFor();
+    // Delayed progress from the completed first color must not disable Continue.
+    for (let attempt = 0; attempt < 80; attempt++) {
+      if (await page.getByRole("button", { name: "Continue", exact: true }).isEnabled()) break;
+      await page.waitForTimeout(100);
+    }
+    socket.send(JSON.stringify({ c: "progress", p: { plotId: [...receipts.keys()][0], motionIdx: 0 } }));
+    await page.waitForTimeout(200);
+    assert.equal(await page.getByRole("button", { name: "Continue", exact: true }).isEnabled(), true);
+    const secondRequest = page.waitForRequest(req => new URL(req.url()).pathname === "/plot");
+    await page.getByRole("button", { name: "Continue", exact: true }).click();
+    await secondRequest;
+    await page.getByText("Plotting this ink.", { exact: false }).waitFor();
+    assert.equal(requests.length, 2);
+    assert.notDeepEqual(requests[0], requests[1]);
+    receipts.set([...receipts.keys()][1], "finished");
+    await page.getByText("Sequence complete.", { exact: false }).waitFor();
+    await page.getByRole("button", { name: "Close sequence", exact: true }).click();
+    await idle();
+    assert.deepEqual(await snapshot(), full);
+    assert.equal(requests.length, 2);
+    assert.equal(await page.getByRole("button", { name: "Plot", exact: true }).count(), 0);
+    await page.locator(".ink-settings > summary").click();
+    await page.getByRole("button", { name: "Plot", exact: true }).waitFor();
+    assert.deepEqual(errors, []);
+    pass("mock Node live: lost WebSocket completion and transient HTTP failure recover by exact receipt, explicit Continue, no duplicate plot");
+  } else {
   await page.goto(origin, { waitUntil: "domcontentloaded" });
   await page.getByRole("button", { name: "Upload SVG" }).waitFor();
   pass("application boots in WebSerial mode without hardware");
@@ -82,6 +183,9 @@ try {
   const palette = [...new Set(original.map((p) => p.stroke))].sort();
   assert.deepEqual(palette, ["rgb(196, 62, 50)", "rgb(213, 163, 59)", "rgb(255, 255, 255)", "rgb(49, 84, 163)"].sort());
   pass("real SVG upload and four original stroke colors");
+  assert.equal(await page.getByLabel("Selection mode").inputValue(), "stroke");
+  await page.getByLabel("Selection mode").selectOption("group");
+  await idle();
   const warm = page.locator(".layer-row").filter({ has: page.locator(".layer-name", { hasText: /^warm$/ }) });
   const cool = page.locator(".layer-row").filter({ has: page.locator(".layer-name", { hasText: /^cool$/ }) });
   assert.equal(await warm.locator(".layer-swatch").count(), 2);
@@ -135,12 +239,14 @@ try {
   await idle();
   const placement = page.locator(".placement-controls select");
   await placement.selectOption("manual");
-  await page.getByRole("alert").filter({ hasText: "Confirm machine travel" }).waitFor();
+  await idle();
+  await page.locator(".placement-error").waitFor({ state: "hidden" });
+  assert.equal(await page.getByLabel(/Machine travel [XY]/).count(), 0);
   const fitted = await snapshot();
   const points = (drawing) => drawing.flatMap(p => p.d.match(/-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?/gi).map(Number));
   const near = (a, b, tolerance = 0.002) => assert.ok(Math.abs(a - b) <= tolerance, a + " != " + b);
   points(fitted).forEach((value, i) => near(value, points(original)[i]));
-  pass("entering Manual preserves Fit placement and blocks unconfirmed travel");
+  pass("entering Manual preserves Fit placement without requiring machine travel");
 
   const x = page.getByLabel("X (mm)", { exact: true });
   const y = page.getByLabel("Y (mm)", { exact: true });
@@ -148,8 +254,6 @@ try {
   await scale.fill("100");
   await x.fill("30");
   await y.fill("40");
-  await page.getByLabel("Machine travel X (mm)", { exact: true }).fill("320");
-  await page.getByLabel("Machine travel Y (mm)", { exact: true }).fill("250");
   await idle();
   await page.locator(".placement-error").waitFor({ state: "hidden" });
   const manual = await snapshot();
@@ -256,7 +360,8 @@ try {
   pass("complex four-ink artwork imports, filters and restores without geometry changes");
   // Guided workflow, using the real planner but never the serial port.
   await page.locator(".ink-settings > summary").click();
-  await page.getByRole("button", { name: "Use stroke layers", exact: true }).click();
+  await page.getByLabel("Selection mode").selectOption("stroke");
+  assert.equal(await page.getByRole("button", { name: "Plot", exact: true }).count(), 0);
   await idle();
   const allInks = await snapshot();
   const initialOrder = await page.locator(".ink-queue .ink-name").allTextContents();
@@ -264,7 +369,7 @@ try {
   await page.locator(".ink-queue .ink-row").first().getByRole("button", { name: /down$/ }).click();
   const reordered = await page.locator(".ink-queue .ink-name").allTextContents();
   assert.equal(reordered[0], initialOrder[1]);
-  assert.equal(await page.getByRole("button", { name: "Prepare live job" }).isDisabled(), true);
+  assert.equal(await page.getByRole("button", { name: "Start multicolor plot" }).isDisabled(), true);
   await page.getByRole("button", { name: "Dry run", exact: true }).click();
   await waitForPaths(36);
   await idle();
@@ -285,8 +390,109 @@ try {
   await idle();
   assert.deepEqual(await snapshot(), allInks);
   pass("four-ink dry run reorders, locks placement, confirms each layer and restores original selection");
+  await page.locator(".ink-settings > summary").click();
+  await page.getByRole("button", { name: "Plot", exact: true }).waitFor();
+  await page.locator('input[type="file"]').setInputFiles("docs/whiteaxe-fixtures/colors-groups.svg");
+  await idle();
+  const pathGeometry = await snapshot();
+  await page.getByLabel("Selection mode").selectOption("path");
+  await idle();
+  const paper = page.locator(".preview > svg.select-paper");
+  const pointOnPath = (index) => paper.locator(`path[data-source-index="${index}"]`).first().evaluate(path => {
+    const p = path.getPointAtLength(path.getTotalLength() / 2).matrixTransform(path.getScreenCTM());
+    return { x: p.x, y: p.y };
+  });
+  const a = await pointOnPath(0);
+  const b = await pointOnPath(4);
+  await page.mouse.click(a.x, a.y);
+  await idle();
+  assert.equal(await page.locator(".custom-paths .layer-heading").innerText(), "1 paths selected");
+  await page.keyboard.down("Shift");
+  await page.mouse.click(b.x, b.y);
+  await page.keyboard.up("Shift");
+  await idle();
+  assert.equal(await page.locator(".custom-paths .layer-heading").innerText(), "2 paths selected");
+  const selectedSources = () => paper.locator("path[data-source-index]").evaluateAll(paths =>
+    paths.filter(p => getComputedStyle(p).opacity === "1").map(p => Number(p.dataset.sourceIndex)));
+  assert.deepEqual(await selectedSources(), [0, 4]);
+  const rectangle = await paper.evaluate(svg => {
+    const boxes = [0, 1].map(i => svg.querySelector(`path[data-source-index="${i}"]`).getBBox());
+    const minX = Math.min(...boxes.map(b => b.x)) - 2;
+    const minY = Math.min(...boxes.map(b => b.y)) - 2;
+    const maxX = Math.max(...boxes.map(b => b.x + b.width)) + 2;
+    const maxY = Math.max(...boxes.map(b => b.y + b.height)) + 2;
+    const matrix = svg.getScreenCTM();
+    const p = new DOMPoint(minX, minY).matrixTransform(matrix);
+    const q = new DOMPoint(maxX, maxY).matrixTransform(matrix);
+    return { x: p.x, y: p.y, endX: q.x, endY: q.y };
+  });
+  await page.mouse.move(rectangle.x, rectangle.y);
+  await page.mouse.down();
+  await page.mouse.move(rectangle.endX, rectangle.endY, { steps: 8 });
+  await page.mouse.up();
+  await idle();
+  assert.deepEqual(await selectedSources(), [0, 1]);
+  await page.getByRole("button", { name: "None", exact: true }).click();
+  pass("canvas click, Shift-click and whole-path marquee use stable source identities");
+  await page.locator(".path-tree summary").filter({ hasText: /^warm/ }).click();
+  await page.getByLabel("Select group warm").check();
+  await page.getByLabel("Pen name (e.g. Black 0.45 mm)").fill("Broad pen");
+  await page.getByRole("button", { name: "Assign to pen", exact: true }).click();
+  await page.getByRole("button", { name: "None", exact: true }).click();
+  await page.locator(".path-tree").getByRole("checkbox", { name: /Path 1 · Broad pen/ }).check();
+  await page.getByLabel("Pen name (e.g. Black 0.45 mm)").fill("Fine pen");
+  await page.getByRole("button", { name: "Assign to pen", exact: true }).click();
+  assert.match(await page.locator(".pen-assignments").innerText(), /2 assigned · 3 unassigned/);
+  await page.locator(".ink-settings > summary").click();
+  await idle();
+  await page.getByRole("button", { name: "Dry run", exact: true }).click();
+  await waitForPaths(1);
+  await idle();
+  assert.deepEqual(await snapshot(), [pathGeometry[1]]);
+  await page.getByRole("button", { name: "Simulate layer", exact: true }).click();
+  await page.getByRole("button", { name: "Confirm & prepare next ink" }).click();
+  await idle();
+  assert.deepEqual(await snapshot(), [pathGeometry[0]]);
+  await page.getByRole("button", { name: "Simulate layer", exact: true }).click();
+  await page.getByRole("button", { name: "Finish sequence" }).click();
+  await page.getByRole("button", { name: "Close sequence" }).click();
+  await waitForPaths(5);
+  await page.locator(".ink-settings > summary").click();
+  await page.getByLabel("Selection mode").selectOption("stroke");
+  await idle();
+  pass("custom group and individual path pen assignment, exclusive ownership, exact guided geometry");
+  const previous = await snapshot();
+  await page.locator('input[type="file"]').setInputFiles({ name: "invalid.svg", mimeType: "image/svg+xml", buffer: Buffer.from("<svg><broken>") });
+  await page.getByRole("alert").filter({ hasText: "Invalid SVG document" }).waitFor();
+  assert.deepEqual(await snapshot(), previous);
+  assert.equal(await page.getByRole("button", { name: "Plot", exact: true }).isDisabled(), true);
+  await page.locator('input[type="file"]').setInputFiles("docs/calibration/01-square-20mm.svg");
+  await idle();
+  await page.locator(".placement-error").waitFor({ state: "hidden" });
+  await page.locator(".placement-controls select").selectOption("manual");
+  await page.getByLabel("Scale (%)", { exact: true }).fill("100");
+  await page.getByLabel("X (mm)", { exact: true }).fill("20");
+  await page.getByLabel("Y (mm)", { exact: true }).fill("20");
+  await idle();
+  await page.locator(".placement-error").waitFor({ state: "hidden" });
+  const calibration = points(await snapshot());
+  const calX = calibration.filter((_, i) => i % 2 === 0);
+  const calY = calibration.filter((_, i) => i % 2 === 1);
+  near(Math.min(...calX), 20, 0.01);
+  near(Math.max(...calX), 40, 0.01);
+  near(Math.min(...calY), 20, 0.01);
+  near(Math.max(...calY), 40, 0.01);
+  pass("invalid SVG preserves previous artwork and blocks plot; calibration file imports at physical size");
+  await page.getByRole("button", { name: "90°", exact: true }).click();
+  await idle();
+  assert.equal(await page.getByRole("button", { name: "90°", exact: true }).getAttribute("aria-pressed"), "true");
+  await page.getByRole("button", { name: "0°", exact: true }).click();
+  await idle();
+  pass("rotation buttons set and restore artwork rotation");
+  await page.screenshot({ path: join(output, "12-calibration.png"), fullPage: true });
   assert.deepEqual(errors, [], "uncaught browser errors");
   pass("no uncaught browser errors");
+  }
 } catch (error) {
   if (page) await page.screenshot({ path: join(output, "failure.png"), fullPage: true }).catch(() => {});
   throw error;

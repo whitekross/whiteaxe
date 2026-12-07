@@ -20,7 +20,7 @@ Names are illustrative, not mandatory APIs:
 
 - ArtworkPath: stable id, source/layer id, points, resolved stroke metadata.
 - Placement: mode (fit/original/manual), position in mm, positive scale; coordinate anchor defined in Phase 1.
-- Sheet: physical paper dimensions and orientation; separate machine travel envelope.
+- Sheet: physical paper dimensions and orientation. Physical travel is verified by the operator.
 - PlotSnapshot: immutable geometry, selected layers, placement and relevant machine settings at planning time.
 
 Maintain stable source path identity through any splitting/clipping, or apply selection before operations that change path count, while calculating placement bounds from the entire artwork. Test the suspected upstream issue where clipping can change path indices before layer filtering; do not assume it is a confirmed bug.
@@ -29,7 +29,7 @@ Maintain stable source path identity through any splitting/clipping, or apply se
 
 Fit and Original retain upstream semantics. Manual applies an explicit user transform. Define how SVG document units/viewBox and source bounds map to mm; avoid assumptions that all SVG units are pixels. Center buttons operate on full transformed artwork bounds. Drag converts viewport coordinates to physical mm using the inverse viewport transform; zoom/pan only affects display. Recalculate motion plan on placement commit, mark stale plans, prevent plotting stale or invalid snapshots.
 
-Physical plotting must validate actual configured machine travel bounds (not merely paper bounds). Warn separately for art outside the paper; do not permit out-of-machine travel. Preserve original clipping semantics for original modes unless changed in a dedicated approved regression fix.
+Manual plotting validates paper bounds and pen home. Separate mandatory machine-travel fields were removed in Phase 5 at operator request. Paper bounds are not a machine limit; the operator must ensure that the paper and planned travel fit the physical machine. Preserve original clipping semantics for original modes unless changed in a dedicated approved regression fix.
 
 ## Layers and color
 
