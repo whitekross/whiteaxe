@@ -205,7 +205,7 @@ const usePlan = (paths: Path[] | null, planOptions: PlanOptions) => {
   const [latestPlan, setPlan] = useState<Plan | null>(null);
   const [ready, setReady] = useState<{ paths: Path[]; options: PlanOptions } | null>(null);
   const [workerError, setWorkerError] = useState<string | null>(null);
-  const placementError = useMemo(() => paths && planOptions.manualPlacement ? manualPlacementError(paths, planOptions, prepareArtwork(paths, planOptions)) : null, [paths, planOptions]);
+  const placementError = useMemo(() => paths ? manualPlacementError(paths, planOptions) : null, [paths, planOptions]);
 
   const lastPaths = useRef<Path[]>(null);
   const lastPlan = useRef<Plan>(null);

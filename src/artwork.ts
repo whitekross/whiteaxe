@@ -1,6 +1,6 @@
 import type { Path } from "flatten-svg";
 import type { ManualPlacement, PlanOptions } from "./planning.js";
-import { cropToMargins, scaleToPaper } from "./util.js";
+import { cropToMargins, scaleToPaperTransform } from "./util.js";
 import { type Vec2, vmul, vrot } from "./vec.js";
 
 // CSS absolute lengths: 96 SVG px per inch, 25.4 mm per inch.
@@ -28,8 +28,43 @@ export function artworkBounds(points: Vec2[][]) {
   return Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null;
 }
 
-function sourceMm(paths: Path[], rotation: number): Vec2[][] {
-  return paths.map((path) => path.points.map((p) => vrot(vmul(p, mmPerSvgUnit), { x: 0, y: 0 }, rotation)));
+type Bounds = NonNullable<ReturnType<typeof artworkBounds>>;
+const sourceExtentCache = new WeakMap<Path[], { key: string; bounds: Bounds | null }>();
+
+/** Scan the full source once per rotation, without allocating transformed arrays.
+ * Fit retains the original comparison-based extent semantics; Manual rejects
+ * non-finite coordinates, as before. */
+function sourceExtent(paths: Path[], key: string, transform: (point: Vec2) => Vec2, strict: boolean): Bounds | null {
+  const previous = sourceExtentCache.get(paths);
+  if (previous?.key === key) return previous.bounds;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const path of paths) {
+    for (const raw of path.points) {
+      const p = transform(raw);
+      if (strict && (!Number.isFinite(p.x) || !Number.isFinite(p.y))) {
+        sourceExtentCache.set(paths, { key, bounds: null });
+        return null;
+      }
+      if (p.x < minX) minX = p.x;
+      if (p.y < minY) minY = p.y;
+      if (p.x > maxX) maxX = p.x;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+  const bounds = strict && !Number.isFinite(minX) ? null : { minX, minY, maxX, maxY };
+  sourceExtentCache.set(paths, { key, bounds });
+  return bounds;
+}
+
+function sourceMmPoint(point: Vec2, rotation: number): Vec2 {
+  return vrot(vmul(point, mmPerSvgUnit), { x: 0, y: 0 }, rotation);
+}
+
+function sourceMmBounds(paths: Path[], rotation: number): Bounds | null {
+  return sourceExtent(paths, `manual:${rotation}`, (point) => sourceMmPoint(point, rotation), true);
 }
 
 function validPlacement(p: ManualPlacement): boolean {
@@ -38,7 +73,7 @@ function validPlacement(p: ManualPlacement): boolean {
 
 /** X/Y anchor the rotated artwork bounding box, not the SVG document origin. */
 export function manualDimensions(paths: Path[], options: PlanOptions) {
-  const bounds = artworkBounds(sourceMm(paths, options.rotateDrawing));
+  const bounds = sourceMmBounds(paths, options.rotateDrawing);
   const scale = options.manualPlacement?.scale ?? 1;
   if (!bounds || !Number.isFinite(scale) || scale <= 0) return null;
   return { x: (bounds.maxX - bounds.minX) * scale, y: (bounds.maxY - bounds.minY) * scale };
@@ -57,7 +92,7 @@ export function centerManual(paths: Path[], options: PlanOptions, axis: "x" | "y
 
 /** Preserve the fitted artwork's position and scale when entering Manual. */
 export function startManual(paths: Path[], options: PlanOptions): ManualPlacement {
-  const source = artworkBounds(sourceMm(paths, options.rotateDrawing));
+  const source = sourceMmBounds(paths, options.rotateDrawing);
   const fitted = artworkBounds(placeArtwork(paths, { ...options, manualPlacement: undefined, layerMode: "all" }).map((p) => p.points));
   if (!source || !fitted) return { x: 0, y: 0, scale: 1 };
   const width = source.maxX - source.minX;
@@ -80,7 +115,13 @@ export function manualPlacementError(paths: Path[], options: PlanOptions, prepar
   if (!options.manualPlacement) return null;
   if (!validPlacement(options.manualPlacement)) return "Enter finite X/Y and a positive scale.";
   if (!validArea(options.paperSize.size)) return "Invalid paper dimensions.";
-  const bounds = prepared ? prepared.bounds : artworkBounds(placeArtwork(paths, { ...options, layerMode: "all" }).map((p) => p.points));
+  const source = sourceMmBounds(paths, options.rotateDrawing);
+  const p = options.manualPlacement;
+  const bounds = prepared ? prepared.bounds : source ? {
+    minX: p.x, minY: p.y,
+    maxX: p.x + (source.maxX - source.minX) * p.scale,
+    maxY: p.y + (source.maxY - source.minY) * p.scale,
+  } : null;
   if (!bounds) return "No valid artwork geometry.";
   const min = { x: bounds.minX, y: bounds.minY };
   const max = { x: bounds.maxX, y: bounds.maxY };
@@ -92,37 +133,40 @@ export function manualPlacementError(paths: Path[], options: PlanOptions, prepar
 /** Shared paper-space geometry, in mm, before path optimization. */
 export function placeArtwork(inPaths: Path[], options: PlanOptions): PlacedPath[] {
   if (inPaths.length === 0) return [];
-  let points = inPaths.map((path) => path.points);
+  let transform: (point: Vec2) => Vec2;
   if (options.manualPlacement) {
     const p = options.manualPlacement;
-    const source = sourceMm(inPaths, options.rotateDrawing);
-    const bounds = artworkBounds(source);
+    const bounds = sourceMmBounds(inPaths, options.rotateDrawing);
     if (!bounds || !validPlacement(p)) return [];
-    points = source.map((line) => line.map((point) => ({
-      x: p.x + (point.x - bounds.minX) * p.scale,
-      y: p.y + (point.y - bounds.minY) * p.scale,
-    })));
-  } else if (options.rotateDrawing !== 0) {
+    transform = (raw) => {
+      const point = sourceMmPoint(raw, options.rotateDrawing);
+      return { x: p.x + (point.x - bounds.minX) * p.scale, y: p.y + (point.y - bounds.minY) * p.scale };
+    };
+  } else {
     const center = vmul({ x: options.paperSize.size.x / 2, y: options.paperSize.size.y / 2 }, 1 / mmPerSvgUnit);
-    points = points.map((path) => path.map((point) => vrot(point, center, options.rotateDrawing)));
-  }
-
-  // Fit the complete artwork, not only the selected layers.
-  if (!options.manualPlacement) {
-    points = options.fitPage
-      ? scaleToPaper(points, options.paperSize, options.marginMm)
-      : points.map((path) => path.map((point) => vmul(point, mmPerSvgUnit)));
+    const rotate = (point: Vec2) => vrot(point, center, options.rotateDrawing);
+    if (options.fitPage) {
+      // Fit bounds always include all source paths, even when only one ink is selected.
+      const bounds = sourceExtent(inPaths, `fit:${options.rotateDrawing}:${center.x}:${center.y}`, rotate, false);
+      if (!bounds) return [];
+      const fit = scaleToPaperTransform({ x: bounds.minX, y: bounds.minY }, { x: bounds.maxX, y: bounds.maxY }, options.paperSize, options.marginMm);
+      transform = (point) => fit(rotate(point));
+    } else {
+      transform = (point) => vmul(rotate(point), mmPerSvgUnit);
+    }
   }
 
   return inPaths.flatMap((path, sourceIndex) => {
     if (options.layerMode === "group" && !options.selectedGroupLayers.has(path.groupId)) return [];
     if (options.layerMode === "stroke" && !options.selectedStrokeLayers.has(path.stroke)) return [];
     if (options.layerMode === "path" && !options.selectedPathIndices?.has(sourceIndex)) return [];
+    // Transform only selected paths; optimizer inputs are fresh independent arrays.
+    const points = path.points.map(transform);
     // Clip each source path separately so splits and removals never shift layer identity.
     const fragments =
       !options.manualPlacement && !options.fitPage && options.cropToMargins
-        ? cropToMargins([points[sourceIndex]], options.paperSize, options.marginMm)
-        : [points[sourceIndex]];
+        ? cropToMargins([points], options.paperSize, options.marginMm)
+        : [points];
     return fragments.map((fragment, fragmentIndex) => ({ ...path, points: fragment, sourceIndex, fragmentIndex }));
   });
 }

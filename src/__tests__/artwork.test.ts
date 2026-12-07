@@ -1,9 +1,11 @@
 import type { Path } from "flatten-svg";
 import { describe, expect, it } from "vitest";
-import { prepareArtwork, selectPreparedArtwork, artworkPathData, layerStrokeIndex, layerStrokes, placeArtwork, previewInk } from "../artwork.js";
+import { manualPlacementError, prepareArtwork, selectPreparedArtwork, artworkPathData, layerStrokeIndex, layerStrokes, placeArtwork, previewInk } from "../artwork.js";
 import { replan } from "../massager.js";
 import { PaperSize } from "../paper-size.js";
 import { defaultPlanOptions, type PlanOptions } from "../planning.js";
+import { cropToMargins, scaleToPaper } from "../util.js";
+import { vmul, vrot } from "../vec.js";
 
 const makePath = (stroke: string, groupId: string, coordinates: [number, number][]): Path => ({
   stroke,
@@ -112,5 +114,43 @@ describe("prepared artwork cache", () => {
       expect(prepareArtwork(paths, { ...mode, rotateDrawing: mode.rotateDrawing + 90 })).not.toBe(first);
     }
     expect(layerStrokeIndex(paths, "stroke")).toEqual(new Map([[red.stroke, [red.stroke]], ["blue", ["blue"]]]));
+  });
+});
+
+describe("selected-only transformation", () => {
+  it("matches the original full-transform arithmetic exactly across rotations and placement modes", () => {
+    const paths = [red, blue, outside, white];
+    const mm = 25.4 / 96;
+    for (const angle of [0, 90, 180, 270, 37]) {
+      for (const fitPage of [true, false]) {
+        for (const cropToMarginsFlag of [true, false]) {
+          const opts: PlanOptions = { ...options, fitPage, cropToMargins: cropToMarginsFlag, rotateDrawing: angle, layerMode: "stroke", selectedStrokeLayers: new Set([red.stroke, white.stroke]) };
+          const center = vmul({ x: opts.paperSize.size.x / 2, y: opts.paperSize.size.y / 2 }, 1 / mm);
+          const rotated = paths.map(p => p.points.map(point => vrot(point, center, angle)));
+          const all = fitPage ? scaleToPaper(rotated, opts.paperSize, opts.marginMm) : rotated.map(line => line.map(point => vmul(point, mm)));
+          const expected = paths.flatMap((path, sourceIndex) => {
+            if (!opts.selectedStrokeLayers.has(path.stroke)) return [];
+            const fragments = !fitPage && cropToMarginsFlag ? cropToMargins([all[sourceIndex]], opts.paperSize, opts.marginMm) : [all[sourceIndex]];
+            return fragments.map((points, fragmentIndex) => ({ ...path, points, sourceIndex, fragmentIndex }));
+          });
+          expect(placeArtwork(paths, opts)).toEqual(expected);
+        }
+      }
+      const manual: PlanOptions = { ...options, rotateDrawing: angle, manualPlacement: { x: 12, y: 13, scale: 0.25 }, layerMode: "path", selectedPathIndices: new Set([1]) };
+      const rotated = paths.map(path => path.points.map(point => vrot(vmul(point, mm), { x: 0, y: 0 }, angle)));
+      const minX = Math.min(...rotated.flat().map(point => point.x));
+      const minY = Math.min(...rotated.flat().map(point => point.y));
+      const expected = rotated[1].map(point => ({ x: 12 + (point.x - minX) * 0.25, y: 13 + (point.y - minY) * 0.25 }));
+      expect(placeArtwork(paths, manual)[0].points).toEqual(expected);
+      expect(manualPlacementError(paths, manual)).toBe(manualPlacementError(paths, manual, prepareArtwork(paths, manual)));
+    }
+  });
+  it("returns independent point arrays on repeated worker calculations", () => {
+    const paths = [red, blue];
+    const opts: PlanOptions = { ...options, fitPage: true };
+    const first = placeArtwork(paths, opts);
+    const expected = placeArtwork(paths, opts);
+    first[0].points[0].x = -999;
+    expect(placeArtwork(paths, opts)).toEqual(expected);
   });
 });
