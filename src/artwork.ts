@@ -76,12 +76,11 @@ function validArea(area: Vec2 | undefined): area is Vec2 {
   return !!area && Number.isFinite(area.x) && Number.isFinite(area.y) && area.x > 0 && area.y > 0;
 }
 
-export function manualPlacementError(paths: Path[], options: PlanOptions): string | null {
+export function manualPlacementError(paths: Path[], options: PlanOptions, prepared?: PreparedArtwork): string | null {
   if (!options.manualPlacement) return null;
   if (!validPlacement(options.manualPlacement)) return "Enter finite X/Y and a positive scale.";
   if (!validArea(options.paperSize.size)) return "Invalid paper dimensions.";
-  const all = placeArtwork(paths, { ...options, layerMode: "all" });
-  const bounds = artworkBounds(all.map((p) => p.points));
+  const bounds = prepared ? prepared.bounds : artworkBounds(placeArtwork(paths, { ...options, layerMode: "all" }).map((p) => p.points));
   if (!bounds) return "No valid artwork geometry.";
   const min = { x: bounds.minX, y: bounds.minY };
   const max = { x: bounds.maxX, y: bounds.maxY };
@@ -139,4 +138,57 @@ export function previewInk(stroke: string | undefined, supportsColor: (value: st
   if (!value || /^(none|transparent|currentcolor|inherit|initial|unset|revert(?:-layer)?)$/i.test(value)) return null;
   if (/^(url|var)\s*\(/i.test(value)) return null;
   return supportsColor(value) ? value : null;
+}
+
+/** Placement-only cache for immutable imported artwork. Selection and tooling
+ * settings do not change coordinates. Only one placement per document is kept.
+ * Never pass cached arrays to path optimizers, which may mutate their inputs. */
+export interface PreparedArtwork {
+  paths: PlacedPath[];
+  bounds: ReturnType<typeof artworkBounds>;
+}
+const preparedCache = new WeakMap<Path[], { key: string; artwork: PreparedArtwork }>();
+
+export function prepareArtwork(paths: Path[], options: PlanOptions): PreparedArtwork {
+  const key = JSON.stringify([
+    options.paperSize.size.x, options.paperSize.size.y, options.marginMm,
+    options.fitPage, options.cropToMargins, options.rotateDrawing,
+    options.manualPlacement?.x, options.manualPlacement?.y, options.manualPlacement?.scale,
+  ]);
+  const previous = preparedCache.get(paths);
+  if (previous?.key === key) return previous.artwork;
+  const placed = placeArtwork(paths, { ...options, layerMode: "all" });
+  const artwork = { paths: placed, bounds: artworkBounds(placed.map((path) => path.points)) };
+  preparedCache.set(paths, { key, artwork });
+  return artwork;
+}
+
+export function selectPreparedArtwork(artwork: PreparedArtwork, options: PlanOptions): PlacedPath[] {
+  if (options.layerMode === "all") return artwork.paths;
+  return artwork.paths.filter((path) =>
+    options.layerMode === "group" ? options.selectedGroupLayers.has(path.groupId)
+      : options.layerMode === "stroke" ? options.selectedStrokeLayers.has(path.stroke)
+      : !!options.selectedPathIndices?.has(path.sourceIndex));
+}
+
+const previewPathStrings = new WeakMap<PlacedPath, string>();
+/** Build each SVG path string only once for a given prepared placement. */
+export function artworkPathData(path: PlacedPath): string {
+  const previous = previewPathStrings.get(path);
+  if (previous !== undefined) return previous;
+  const data = path.points.map(({ x, y }, i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ");
+  previewPathStrings.set(path, data);
+  return data;
+}
+
+/** One pass over source paths, even when the SVG has thousands of groups. */
+export function layerStrokeIndex(paths: Path[], mode: PlanOptions["layerMode"]): Map<string, string[]> {
+  const sets = new Map<string, Set<string>>();
+  for (const path of paths) {
+    const key = mode === "group" ? path.groupId : path.stroke;
+    const strokes = sets.get(key) ?? new Set<string>();
+    strokes.add(path.stroke);
+    sets.set(key, strokes);
+  }
+  return new Map([...sets].map(([key, strokes]) => [key, [...strokes]]));
 }

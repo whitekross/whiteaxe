@@ -1,6 +1,6 @@
 import type { Path } from "flatten-svg";
 import { describe, expect, it } from "vitest";
-import { layerStrokes, placeArtwork, previewInk } from "../artwork.js";
+import { prepareArtwork, selectPreparedArtwork, artworkPathData, layerStrokeIndex, layerStrokes, placeArtwork, previewInk } from "../artwork.js";
 import { replan } from "../massager.js";
 import { PaperSize } from "../paper-size.js";
 import { defaultPlanOptions, type PlanOptions } from "../planning.js";
@@ -90,5 +90,27 @@ describe("preview ink", () => {
     for (const value of [undefined, "", "none", "currentColor", "url(#gradient)", "var(--ink)", "nonsense"]) {
       expect(previewInk(value, supports)).toBeNull();
     }
+  });
+});
+
+describe("prepared artwork cache", () => {
+  it("reuses placement across selection and tooling changes and preserves exact coordinates", () => {
+    const paths = [red, { ...red, stroke: "blue", groupId: "other" }];
+    for (const mode of [
+      { ...options, fitPage: true },
+      { ...options, fitPage: false, cropToMargins: true },
+      { ...options, fitPage: false, cropToMargins: false },
+      { ...options, manualPlacement: { x: 10, y: 10, scale: 0.5 }, rotateDrawing: 90 },
+    ]) {
+      const first = prepareArtwork(paths, mode);
+      const selected: PlanOptions = { ...mode, layerMode: "stroke", selectedStrokeLayers: new Set(["blue"]), penDownHeight: 55 };
+      expect(prepareArtwork(paths, selected)).toBe(first);
+      expect(selectPreparedArtwork(first, selected)).toEqual(placeArtwork(paths, selected));
+      const custom: PlanOptions = { ...selected, layerMode: "path", selectedPathIndices: new Set([0]) };
+      expect(selectPreparedArtwork(first, custom)).toEqual(placeArtwork(paths, custom));
+      expect(artworkPathData(first.paths[0])).toBe(first.paths[0].points.map(({ x, y }, i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" "));
+      expect(prepareArtwork(paths, { ...mode, rotateDrawing: mode.rotateDrawing + 90 })).not.toBe(first);
+    }
+    expect(layerStrokeIndex(paths, "stroke")).toEqual(new Map([[red.stroke, [red.stroke]], ["blue", ["blue"]]]));
   });
 });

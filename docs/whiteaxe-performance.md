@@ -40,3 +40,7 @@ Then keep path count fixed and vary points per path (e.g. 1,000 × 10/100/1,000)
 ## Acceptance
 
 No change to physical coordinates, source identity, order/ownership of pen assignments, clipping or optimizer semantics unless separately validated. Prioritize eliminating hidden preview work and repeated transforms, then evaluate worker lifecycle and rendering architecture with measurements. Preserve Ubuntu-first local operation and WebSerial/CLI compatibility. No automatic hardware commands.
+
+## First optimization increment
+
+Operator identifies initial rendering/estimate and recalculation after layer changes. Cache one exact placement per imported document, independently of selection and pen settings; reuse SVG path strings and bounds, defer the hidden technical preview and ink enumeration, and build layer swatches in one pass. Reuse an idle planning worker for the same artwork, sending only options after the initial clone. Terminate obsolete in-flight workers; stale plans remain blocked. The optimizer still receives independently transformed geometry, so cached preview points are never passed to potentially mutating optimizer routines. This does not yet replace SVG rendering or DOM-based import. Measure candidate on the same fixtures; no hardware claim.

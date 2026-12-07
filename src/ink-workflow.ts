@@ -1,5 +1,5 @@
 import type { Path } from "flatten-svg";
-import { placeArtwork, manualPlacementError } from "./artwork.js";
+import { prepareArtwork, selectPreparedArtwork, manualPlacementError } from "./artwork.js";
 import type { PlanOptions } from "./planning.js";
 
 export type InkMode = "dry-run" | "live";
@@ -20,12 +20,12 @@ export type InkEvent = "start" | "simulate" | "finished" | "confirm" | "interrup
 /** Only drawable, selected source strokes; never reinterpret mixed groups as one ink. */
 export function availableInks(paths: Path[], options: PlanOptions): string[] {
   if (options.layerMode === "path") {
-    const drawable = new Set(placeArtwork(paths, { ...options, layerMode: "all" }).filter((p) => p.points.length > 1).map((p) => p.sourceIndex));
+    const drawable = new Set(prepareArtwork(paths, options).paths.filter((p) => p.points.length > 1).map((p) => p.sourceIndex));
     const pens = options.penAssignments ?? [];
     return pens.filter((pen) => pen.indices.some((index) => drawable.has(index))).map((pen) => pen.name);
   }
   if (options.layerMode !== "stroke") return [];
-  return [...new Set(placeArtwork(paths, options)
+  return [...new Set(selectPreparedArtwork(prepareArtwork(paths, options), options)
     .filter((p) => p.points.length > 1)
     .map((p) => p.stroke))].sort();
 }

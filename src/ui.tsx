@@ -17,7 +17,7 @@ import React, {
   useState,
 } from "react";
 import { createRoot } from "react-dom/client";
-import { artworkBounds, centerManual, layerStrokes, manualDimensions, manualPlacementError, placeArtwork, previewInk, startManual } from "./artwork.js";
+import { artworkPathData, centerManual, layerStrokeIndex, manualDimensions, manualPlacementError, prepareArtwork, selectPreparedArtwork, previewInk, startManual } from "./artwork.js";
 import { advanceInkJob, availableInks, createInkJob, type InkEvent, type InkJob, type InkMode, inkPlanSelection, restoreInkSelection, moveInk } from "./ink-workflow.js";
 import { assignPaths, renamePen, togglePaths } from "./pen-assignments.js";
 import { PaperSize } from "./paper-size.js";
@@ -205,15 +205,19 @@ const usePlan = (paths: Path[] | null, planOptions: PlanOptions) => {
   const [latestPlan, setPlan] = useState<Plan | null>(null);
   const [ready, setReady] = useState<{ paths: Path[]; options: PlanOptions } | null>(null);
   const [workerError, setWorkerError] = useState<string | null>(null);
-  const placementError = useMemo(() => paths ? manualPlacementError(paths, planOptions) : null, [paths, planOptions]);
+  const placementError = useMemo(() => paths && planOptions.manualPlacement ? manualPlacementError(paths, planOptions, prepareArtwork(paths, planOptions)) : null, [paths, planOptions]);
 
   const lastPaths = useRef<Path[]>(null);
   const lastPlan = useRef<Plan>(null);
   const lastPlanOptions = useRef<PlanOptions>(null);
+  const planner = useRef<{ worker: Worker; paths: Path[]; busy: boolean } | null>(null);
+  useEffect(() => () => { planner.current?.worker.terminate(); planner.current = null; }, []);
 
   useEffect(() => {
     setWorkerError(null);
     if (!paths || placementError) {
+      planner.current?.worker.terminate();
+      planner.current = null;
       setReady(null);
       setIsPlanning(false);
       if (placementError) setPlan(null);
@@ -229,14 +233,20 @@ const usePlan = (paths: Path[] | null, planOptions: PlanOptions) => {
         return () => {};
       }
     }
-    const worker = new Worker("background-planner.js");
+    // Reuse a completed worker for the same document. If an obsolete
+    // calculation is still running, terminate it rather than queue stale work.
+    const reuse = planner.current?.paths === paths && !planner.current.busy;
+    if (!reuse) {
+      planner.current?.worker.terminate();
+      planner.current = { worker: new Worker("background-planner.js"), paths, busy: false };
+    }
+    const active = planner.current;
+    if (!active) return;
+    const worker = active.worker;
+    active.busy = true;
     setIsPlanning(true);
-    console.time("posting to worker");
-    // FIXME: planOptions contains Set objects which get converted to empty objects {}
-    // during structured cloning. Should use: { paths, planOptions: JSON.parse(serialize(planOptions)) }
-    worker.postMessage({ paths, planOptions });
-    console.timeEnd("posting to worker");
     const listener = (m: MessageEvent<TransferredMotion[]>) => {
+      active.busy = false;
       console.time("deserializing");
       const plan = Plan.fromTransferable(m.data);
       console.timeEnd("deserializing");
@@ -248,6 +258,8 @@ const usePlan = (paths: Path[] | null, planOptions: PlanOptions) => {
       setIsPlanning(false);
     };
     const onError = (event: ErrorEvent) => {
+      worker.terminate();
+      if (planner.current === active) planner.current = null;
       setWorkerError(event.message || "Motion planning failed.");
       setPlan(null);
       setReady(null);
@@ -255,10 +267,16 @@ const usePlan = (paths: Path[] | null, planOptions: PlanOptions) => {
     };
     worker.addEventListener("message", listener);
     worker.addEventListener("error", onError);
+    console.time("posting to worker");
+    worker.postMessage(reuse ? { planOptions } : { paths, planOptions });
+    console.timeEnd("posting to worker");
     return () => {
       worker.removeEventListener("message", listener);
       worker.removeEventListener("error", onError);
-      worker.terminate();
+      if (active.busy) {
+        worker.terminate();
+        if (planner.current === active) planner.current = null;
+      }
       setIsPlanning(false);
     };
   }, [paths, planOptions, placementError]);
@@ -719,16 +737,17 @@ function PlanPreview({
     setDraft(null);
     onDragging(false);
   };
+  const prepared = useMemo(() => showArtwork && state.paths ? prepareArtwork(state.paths, draft ? { ...state.planOptions, manualPlacement: draft } : state.planOptions) : null, [showArtwork, state.paths, state.planOptions, draft]);
   const memoizedArtwork = useMemo(() => {
-    if (!showArtwork || !state.paths) return null;
+    if (!prepared) return null;
     return (
       <g>
         <title>Artwork preview before path optimization</title>
-        {placeArtwork(state.paths, selecting ? { ...state.planOptions, layerMode: "all" } : draft ? { ...state.planOptions, manualPlacement: draft } : state.planOptions).map((path) => (
+        {(selecting ? prepared.paths : selectPreparedArtwork(prepared, state.planOptions)).map((path) => (
           <path
             key={`${path.sourceIndex}:${path.fragmentIndex}`}
             data-source-index={path.sourceIndex}
-            d={path.points.map(({ x, y }, i) => `${i === 0 ? "M" : "L"}${x} ${y}`).join(" ")}
+            d={artworkPathData(path)}
             style={{
               stroke: previewInk(path.stroke, (value) => CSS.supports("color", value)) ?? "#777777",
               strokeWidth: strokeWidth / device.stepsPerMm,
@@ -742,17 +761,10 @@ function PlanPreview({
         ))}
       </g>
     );
-  }, [showArtwork, state.paths, state.planOptions, strokeWidth, device.stepsPerMm, draft, selecting, canSelect]);
-  const selectionBounds = useMemo(() => {
-    if (!showArtwork || !manual || !state.paths) return null;
-    return artworkBounds(placeArtwork(state.paths, {
-      ...state.planOptions,
-      manualPlacement: draft ?? manual,
-      layerMode: "all",
-    }).map((path) => path.points));
-  }, [showArtwork, manual, state.paths, state.planOptions, draft]);
+  }, [prepared, state.planOptions, strokeWidth, device.stepsPerMm, selecting, canSelect]);
+  const selectionBounds = manual ? prepared?.bounds ?? null : null;
   const memoizedPlanPreview = useMemo(() => {
-    if (plan) {
+    if (plan && !showArtwork) {
       const palette = colorPathsByStrokeOrder
         ? interpolator(colormap({ colormap: "spring" }))
         : () => "rgba(0, 0, 0, 0.8)";
@@ -783,7 +795,7 @@ function PlanPreview({
       );
     }
     return null;
-  }, [plan, strokeWidth, colorPathsByStrokeOrder, device.stepsPerMm]);
+  }, [plan, strokeWidth, colorPathsByStrokeOrder, device.stepsPerMm, showArtwork]);
 
   // w/h of svg.
   // first try scaling so that h = area.h. if w < area.w, then ok.
@@ -919,7 +931,7 @@ function PlanPreview({
               const maxX = Math.max(start.x, end.x);
               const minY = Math.min(start.y, end.y);
               const maxY = Math.max(start.y, end.y);
-              const fragments = placeArtwork(state.paths, { ...state.planOptions, layerMode: "all" });
+              const fragments = prepareArtwork(state.paths, state.planOptions).paths;
               const outside = new Set(fragments.filter((path) => path.points.some((p) => p.x < minX || p.x > maxX || p.y < minY || p.y > maxY)).map((path) => path.sourceIndex));
               for (const path of fragments) if (path.points.length > 1 && !outside.has(path.sourceIndex)) selected.add(path.sourceIndex);
             } else if (start.index !== null) {
@@ -1051,8 +1063,8 @@ function LayerSelector({ state }: { state: State }) {
   const selectedLayers =
     layerMode === "group" ? state.planOptions.selectedGroupLayers : state.planOptions.selectedStrokeLayers;
   const swatches = useMemo(
-    () => new Map(layers.map((layer) => [layer, layerStrokes(state.paths ?? [], layerMode, layer)])),
-    [layers, state.paths, layerMode],
+    () => layerStrokeIndex(state.paths ?? [], layerMode),
+    [state.paths, layerMode],
   );
   if (layerMode === "path") return <CustomPathSelector state={state} />;
   if (layers.length === 0 || layerMode === "all") return null;
@@ -1625,7 +1637,7 @@ function Root() {
   const showDragTarget = !state.paths && !plan && !isLoadingFile && !isPlanning;
 
   const locked = state.progress !== null || dragging || !!state.inkJob || isLoadingFile;
-  const inks = useMemo(() => state.paths ? availableInks(state.paths, state.planOptions) : [], [state.paths, state.planOptions]);
+  const inks = useMemo(() => state.paths && state.multicolor && !state.inkJob ? availableInks(state.paths, state.planOptions) : [], [state.paths, state.planOptions, state.multicolor, state.inkJob]);
   const inkColors = useMemo(() => new Map((state.planOptions.penAssignments ?? []).map((pen) => {
     const colors = new Set(pen.indices.map((index) => state.paths?.[index]?.stroke ?? ""));
     return [pen.name, colors.size === 1 ? [...colors][0] : ""];
