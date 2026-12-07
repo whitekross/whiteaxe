@@ -53,6 +53,10 @@ jobs:
         run: |
           npm install --prefix "$RUNNER_TEMP/whiteaxe-ui" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund playwright-core@1.56.1
           UI_TEST_MODULES="$RUNNER_TEMP/whiteaxe-ui" node tools/ui-smoke.mjs
+      - name: Large SVG benchmark baseline (2 MB)
+        if: matrix.os == 'ubuntu-latest' && matrix.node-version == '24.x'
+        shell: bash
+        run: UI_TEST_MODULES="$RUNNER_TEMP/whiteaxe-ui" node tools/benchmark-large-svg.mjs
       - name: Mock Node live multicolor smoke test
         if: matrix.os == 'ubuntu-latest' && matrix.node-version == '24.x'
         shell: bash
