@@ -12,6 +12,9 @@ const { chromium } = require("playwright-core");
 const root = resolve(process.env.WHITEAXE_UI_DIR || "dist/ui");
 const mb = Number(process.env.WHITEAXE_BENCH_MB || 2);
 const pointsPerPath = Number(process.env.WHITEAXE_BENCH_POINTS || 100);
+const targetPaths = process.env.WHITEAXE_BENCH_PATHS ? Number(process.env.WHITEAXE_BENCH_PATHS) : null;
+const label = process.env.WHITEAXE_BENCH_LABEL || "default";
+if (!/^[a-zA-Z0-9_-]+$/.test(label) || (targetPaths !== null && (!Number.isInteger(targetPaths) || targetPaths < 1 || targetPaths > 500000 || targetPaths * pointsPerPath > 10000000))) throw new Error("Invalid benchmark path count or label.");
 const timeout = Number(process.env.WHITEAXE_BENCH_TIMEOUT_MS || 180000);
 if (!Number.isFinite(mb) || mb <= 0 || mb > 200 || !Number.isInteger(pointsPerPath) || pointsPerPath < 2 || pointsPerPath > 10000 || !Number.isFinite(timeout) || timeout < 1000) throw new Error("Invalid benchmark configuration.");
 const temp = await mkdtemp(join(tmpdir(), "whiteaxe-bench-"));
@@ -29,14 +32,14 @@ const server = createServer((req, res) => {
   } catch { res.writeHead(404).end(); }
 });
 let browser;
-const results = { targetMB: mb, pointsPerPath, file: process.env.WHITEAXE_BENCH_FILE ? "user SVG" : "synthetic", timingsMs: {}, heapSamples: {}, console: [], errors: [] };
+const results = { targetMB: targetPaths === null ? mb : null, targetPaths, label, pointsPerPath, file: process.env.WHITEAXE_BENCH_FILE ? "user SVG" : "synthetic", timingsMs: {}, heapSamples: {}, console: [], errors: [] };
 try {
   if (!process.env.WHITEAXE_BENCH_FILE) {
     const fd = openSync(source, "w");
     try {
       let bytes = writeSync(fd, '<svg xmlns="http://www.w3.org/2000/svg" width="297mm" height="210mm" viewBox="0 0 297 210" fill="none">\n');
       const colors = ["#283040", "#ad4e39", "#4579a2", "#ac903b"];
-      while (bytes < mb * 1000000) {
+      while (targetPaths === null ? bytes < mb * 1000000 : count < targetPaths) {
         const x = 5 + (count % 2800) / 10;
         const y = 5 + (Math.floor(count / 2800) % 1900) / 10;
         const coords = Array.from({ length: pointsPerPath }, (_, j) => {
@@ -102,6 +105,7 @@ try {
     await page.waitForFunction(() => document.querySelector(".section-body__plot .duration strong")?.textContent !== "-");
   });
   results.previewPaths = await page.locator(".preview > svg:first-child path[data-source-index]").count();
+  results.previewSourcePaths = await page.locator(".preview > svg:first-child path[data-source-index]").evaluateAll(paths => new Set(paths.map(p => p.dataset.sourceIndex)).size);
   const layer = page.locator(".layer-row input").first();
   if (await layer.count() && await page.locator(".layer-row input").count() > 1) {
     await measure("filterAndReplan", async () => { await layer.uncheck(); await idle(); });
@@ -119,7 +123,7 @@ try {
   process.exitCode = 1;
 } finally {
   await mkdir("ui-test-results", { recursive: true });
-  await writeFile("ui-test-results/large-svg-benchmark.json", JSON.stringify(results, null, 2));
+  await writeFile(join("ui-test-results", label === "default" ? "large-svg-benchmark.json" : `large-svg-benchmark-${label}.json`), JSON.stringify(results, null, 2));
   console.log(JSON.stringify(results, null, 2));
   await browser?.close();
   if (server.listening) await new Promise(resolve => server.close(resolve));

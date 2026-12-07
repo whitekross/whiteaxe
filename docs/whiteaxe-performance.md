@@ -1,6 +1,6 @@
 # Phase 6 — Large SVG performance
 
-Operator reports slowdown above roughly 50 MB on Ubuntu. Baseline: main commit 400abe9ca473747959789213e3335f5de9aeeddf. This first increment adds measurement only, no runtime changes.
+Operator reports slowdown above roughly 50 MB on Ubuntu. Baseline: main commit 400abe9ca473747959789213e3335f5de9aeeddf. This first increment adds measurement only, no runtime changes. The operator identifies path count as a likely independent bottleneck. Treat flattened source path count, point count and input bytes as separate axes. Optimizer behavior also depends on geometry, spacing and pen-lift structure.
 
 ## Hypotheses from inspection (not measured yet)
 
@@ -22,7 +22,20 @@ UI_TEST_MODULES=/tmp/whiteaxe-bench WHITEAXE_BENCH_MB=50 WHITEAXE_BENCH_POINTS=1
 
 Try 10 MB before 50 or 100 MB on low-memory machines. Vary WHITEAXE_BENCH_POINTS (e.g. 100 vs 1000) to distinguish many short paths from fewer dense paths. Set WHITEAXE_BENCH_FILE=/absolute/path/to/file.svg to use a real artwork locally; the file is not uploaded anywhere. WHITEAXE_UI_DIR can point at a separate baseline build. WHITEAXE_BENCH_TIMEOUT_MS defaults to 180000 for individual browser waits. Run several times with the same settings and report medians, failures and machine specs; compare with same Chrome/Node. JSON output: ui-test-results/large-svg-benchmark.json (overwritten each run).
 
-CI runs a small 2 MB baseline only; 50–100 MB cases are opt-in. Browser metrics are wall time and sampled renderer JS heap, not whole-process peak RSS or worker heap. Long tasks are main-thread samples. The script uses a static local server, mocked serial access, no plotting, no device connection. A failed or timed-out result is data, not a reason to silently reduce geometry.
+CI compares 1,000 paths × 100 points and 10,000 paths × 10 points (100,000 generated points each). File sizes and spatial geometry differ, so this is a controlled point-count comparison, not proof that path count alone causes any difference. 50–100 MB and larger path-count cases are opt-in. Browser metrics are wall time and sampled renderer JS heap, not whole-process peak RSS or worker heap. Long tasks are main-thread samples. The script uses a static local server, mocked serial access, no plotting, no device connection. A failed or timed-out result is data, not a reason to silently reduce geometry.
+
+## Path-count stress matrix
+
+Use explicit path counts independently of the size target. `WHITEAXE_BENCH_PATHS` overrides `WHITEAXE_BENCH_MB`. Labels preserve separate JSON reports. The synthetic input counts are known; preview source counts are measured after import and placement (not a measure of optimized pen-down motions).
+
+```sh
+export UI_TEST_MODULES=/tmp/whiteaxe-bench
+WHITEAXE_BENCH_PATHS=1000 WHITEAXE_BENCH_POINTS=100 WHITEAXE_BENCH_LABEL=1000x100 node tools/benchmark-large-svg.mjs
+WHITEAXE_BENCH_PATHS=10000 WHITEAXE_BENCH_POINTS=10 WHITEAXE_BENCH_LABEL=10000x10 node tools/benchmark-large-svg.mjs
+WHITEAXE_BENCH_PATHS=50000 WHITEAXE_BENCH_POINTS=2 WHITEAXE_BENCH_LABEL=50000x2 node tools/benchmark-large-svg.mjs
+```
+
+Then keep path count fixed and vary points per path (e.g. 1,000 × 10/100/1,000). For real files, record SVG bytes, flattened source path counts and point counts where available; curves may expand during flattening and clipping may create fragments. Measure sorting, joining, planning, preview and heap separately. No assumptions about algorithm complexity without profiling.
 
 ## Acceptance
 
