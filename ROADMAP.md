@@ -72,6 +72,7 @@ GATE 5: operator confirms real-world plotting accuracy and release readiness.
 
 - 6A: baseline browser benchmark, using reproducible SVGs of 2/10/50/100 MB with explicit independent path and point counts, including equal-point-count comparisons (1k×100, 10k×10, optional 50k×2), and optionally a local user SVG. Capture import/planning, layer toggles, preview switching, main-thread long tasks and renderer JS heap samples. No hardware commands.
 - 6B: profile redundant geometry transforms and hidden preview creation; cache placement without changing coordinates, then evaluate Canvas/worker-backed preview for dense artwork.
+- Operator-requested selection scope for Custom paths: constrain click, rectangle, and group selection to one color or SVG group without changing physical pen assignments.
 - 6C: profile flattening, worker cloning, path optimization and plan transfer; keep exact source paths and original planner behavior unless a separately approved optimization preserves output.
 - GATE 6: compare baseline and candidate on identical fixtures and settings, including a 50 MB local test on Ubuntu, with no silent simplification or selection regressions. Targets are empirical, not promises.
 

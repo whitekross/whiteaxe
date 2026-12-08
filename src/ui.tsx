@@ -19,7 +19,7 @@ import React, {
 import { createRoot } from "react-dom/client";
 import { artworkPathData, centerManual, layerStrokeIndex, manualDimensions, manualPlacementError, prepareArtwork, selectPreparedArtwork, previewInk, startManual } from "./artwork.js";
 import { advanceInkJob, availableInks, createInkJob, type InkEvent, type InkJob, type InkMode, inkPlanSelection, restoreInkSelection, moveInk } from "./ink-workflow.js";
-import { assignPaths, renamePen, togglePaths } from "./pen-assignments.js";
+import { assignPaths, matchesPathScope, type PathScope, renamePen, restrictPathSelection, togglePaths } from "./pen-assignments.js";
 import { PaperSize } from "./paper-size.js";
 import { Device, defaultPlanOptions, Plan, type ManualPlacement, type PlanOptions, type TransferredMotion, XYMotion } from "./planning.js";
 import useComponentSize from "./useComponentSize.js";
@@ -42,6 +42,7 @@ const initialState = {
   paused: false,
   inkJob: null as InkJob | null,
   multicolor: false,
+  pathScope: "all" as PathScope,
 
   deviceInfo: null as DeviceInfo | null,
 
@@ -79,6 +80,8 @@ type State = typeof initialState;
 
 type Action =
   | { type: "SET_MULTICOLOR"; value: boolean }
+  | { type: "SET_PATH_SCOPE"; scope: PathScope }
+  | { type: "SELECT_PEN_PATHS"; indices: number[] }
   | { type: "START_INK_JOB"; inks: string[]; mode: InkMode }
   | { type: "INK_EVENT"; event: InkEvent; reason?: string }
   | { type: "END_INK_JOB" }
@@ -113,6 +116,15 @@ function reducer(state: State, action: Action): State {
     case "SET_MULTICOLOR":
       if (state.inkJob || state.progress !== null) return state;
       return { ...state, multicolor: action.value };
+    case "SET_PATH_SCOPE": {
+      if (state.inkJob || state.progress !== null || !state.paths || state.planOptions.layerMode !== "path") return state;
+      const previous = state.planOptions.selectedPathIndices ?? new Set<number>();
+      const selectedPathIndices = restrictPathSelection(state.paths, previous, action.scope);
+      return { ...state, pathScope: action.scope, planOptions: selectedPathIndices === previous ? state.planOptions : { ...state.planOptions, selectedPathIndices } };
+    }
+    case "SELECT_PEN_PATHS":
+      if (state.inkJob || state.progress !== null || state.planOptions.layerMode !== "path") return state;
+      return { ...state, pathScope: "all", planOptions: { ...state.planOptions, selectedPathIndices: new Set(action.indices) } };
     case "START_INK_JOB": {
       if (!state.paths || !state.multicolor || state.inkJob || state.progress !== null) return state;
       const inkJob = createInkJob(state.paths, state.planOptions, action.inks, action.mode);
@@ -141,9 +153,11 @@ function reducer(state: State, action: Action): State {
       if (state.progress !== null) return state;
       return {
         ...state,
+        pathScope: action.value.layerMode && action.value.layerMode !== "path" ? "all" : state.pathScope,
         planOptions: {
           ...state.planOptions,
           ...action.value,
+          ...(action.value.selectedPathIndices && state.paths ? { selectedPathIndices: restrictPathSelection(state.paths, action.value.selectedPathIndices, state.pathScope) } : {}),
         },
       };
     case "SET_VISUALIZATION_OPTION":
@@ -163,6 +177,7 @@ function reducer(state: State, action: Action): State {
         ...state,
         paths,
         multicolor: false,
+        pathScope: "all",
         groupLayers,
         strokeLayers,
         planOptions: { ...state.planOptions, selectedStrokeLayers, selectedGroupLayers, layerMode, selectedPathIndices: new Set<number>(), penAssignments: [] },
@@ -751,8 +766,8 @@ function PlanPreview({
             style={{
               stroke: previewInk(path.stroke, (value) => CSS.supports("color", value)) ?? "#777777",
               strokeWidth: strokeWidth / device.stepsPerMm,
-              opacity: selecting && !state.planOptions.selectedPathIndices?.has(path.sourceIndex) ? 0.18 : 1,
-              pointerEvents: canSelect ? "stroke" : undefined,
+              opacity: selecting && !matchesPathScope(path, state.pathScope) ? 0.06 : selecting && !state.planOptions.selectedPathIndices?.has(path.sourceIndex) ? 0.18 : 1,
+              pointerEvents: selecting ? (canSelect && matchesPathScope(path, state.pathScope) ? "stroke" : "none") : undefined,
               fill: "none",
               strokeLinecap: "round",
               strokeLinejoin: "round",
@@ -761,7 +776,7 @@ function PlanPreview({
         ))}
       </g>
     );
-  }, [prepared, state.planOptions, strokeWidth, device.stepsPerMm, selecting, canSelect]);
+  }, [prepared, state.planOptions, state.pathScope, strokeWidth, device.stepsPerMm, selecting, canSelect]);
   const selectionBounds = manual ? prepared?.bounds ?? null : null;
   const memoizedPlanPreview = useMemo(() => {
     if (plan && !showArtwork) {
@@ -933,10 +948,16 @@ function PlanPreview({
               const maxY = Math.max(start.y, end.y);
               const fragments = prepareArtwork(state.paths, state.planOptions).paths;
               const outside = new Set(fragments.filter((path) => path.points.some((p) => p.x < minX || p.x > maxX || p.y < minY || p.y > maxY)).map((path) => path.sourceIndex));
-              for (const path of fragments) if (path.points.length > 1 && !outside.has(path.sourceIndex)) selected.add(path.sourceIndex);
-            } else if (start.index !== null) {
+              for (const path of fragments) if (path.points.length > 1 && matchesPathScope(path, state.pathScope) && !outside.has(path.sourceIndex)) selected.add(path.sourceIndex);
+            } else if (start.index !== null && state.paths?.[start.index] && matchesPathScope(state.paths[start.index], state.pathScope)) {
               if (start.additive && selected.has(start.index)) selected.delete(start.index);
               else selected.add(start.index);
+            } else if (state.pathScope !== "all") {
+              // Clicking a locked path or blank paper does not clear a scoped selection.
+              selectionStart.current = null;
+              setMarquee(null);
+              onDragging(false);
+              return;
             }
             selectionStart.current = null;
             setMarquee(null);
@@ -995,18 +1016,26 @@ function CustomPathSelector({ state }: { state: State }) {
   const groups = useMemo(() => {
     const result = new Map<string, number[]>();
     state.paths?.forEach((path, index) => {
-      if (path.points.length < 2) return;
+      if (path.points.length < 2 || !matchesPathScope(path, state.pathScope)) return;
       const group = result.get(path.groupId) ?? [];
       group.push(index);
       result.set(path.groupId, group);
     });
     return result;
-  }, [state.paths]);
+  }, [state.paths, state.pathScope]);
+  const drawableCount = useMemo(() => state.paths?.reduce((count, path) => count + (path.points.length > 1 ? 1 : 0), 0) ?? 0, [state.paths]);
   const owners = new Map(pens.flatMap((pen) => pen.indices.map((index) => [index, pen.name] as const)));
   const update = (value: Partial<PlanOptions>) => dispatch({ type: "SET_PLAN_OPTION", value });
   return (
     <div className="custom-paths">
-      <div className="ink-caption">Click a path on the Artwork canvas, Shift-click to toggle, or drag a rectangle around whole paths. Dimmed paths will not plot in single-pen mode.</div>
+      <label>Selection scope
+        <select value={state.pathScope} onChange={(e) => dispatch({ type: "SET_PATH_SCOPE", scope: e.target.value as PathScope })}>
+          <option value="all">All paths</option>
+          <optgroup label="By color">{state.strokeLayers.map((stroke) => <option key={stroke} value={`stroke:${stroke}`}>{stroke || "(unknown stroke)"}</option>)}</optgroup>
+          <optgroup label="By group">{state.groupLayers.map((group) => <option key={group} value={`group:${group}`}>{group || "(ungrouped)"}</option>)}</optgroup>
+        </select>
+      </label>
+      <div className="ink-caption">Click a path, Shift-click to toggle, or drag a rectangle around whole paths. Paths outside the scope are locked. Changing scope removes out-of-scope paths from the current selection; pen assignments are preserved.</div>
       <div className="layer-toolbar">
         <span className="layer-heading">{selected.size} paths selected</span>
         <div className="layer-actions">
@@ -1034,7 +1063,7 @@ function CustomPathSelector({ state }: { state: State }) {
       </div>
       <div className="pen-assignments">
         <strong>Pen assignments</strong>
-        <div className="ink-caption">{owners.size} assigned · {Math.max(0, [...groups.values()].flat().length - owners.size)} unassigned. Unassigned paths are omitted from the guided sequence.</div>
+        <div className="ink-caption">{owners.size} assigned · {Math.max(0, drawableCount - owners.size)} unassigned. Unassigned paths are omitted from the guided sequence.</div>
         <label>Pen name (e.g. Black 0.45 mm)
           <input type="text" value={name} onChange={(e) => setName(e.target.value)} />
         </label>
@@ -1046,7 +1075,7 @@ function CustomPathSelector({ state }: { state: State }) {
         <div className="ink-caption">Assigning a path to another pen moves it, never duplicates it. Enter an existing name to add paths to that pen.</div>
         {pens.map((pen) => (
           <div className="custom-pen" key={pen.name}>
-            <button type="button" title="Select assigned paths" onClick={() => update({ selectedPathIndices: new Set(pen.indices) })}>{pen.name} · {pen.indices.length}</button>
+            <button type="button" title="Select all assigned paths and reset scope" onClick={() => dispatch({ type: "SELECT_PEN_PATHS", indices: pen.indices })}>{pen.name} · {pen.indices.length}</button>
             <button type="button" aria-label={`Rename ${pen.name}`} onClick={() => { setRenameFrom(pen.name); setName(pen.name); }}>Rename</button>
             <button type="button" aria-label={`Remove ${pen.name}`} onClick={() => update({ penAssignments: pens.filter((p) => p.name !== pen.name) })}>×</button>
           </div>

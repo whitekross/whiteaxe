@@ -29,3 +29,20 @@ export function togglePaths(selection: Set<number>, indices: number[], checked: 
   }
   return next;
 }
+
+/** A UI-only selection boundary; it never changes physical placement. */
+export type PathScope = "all" | `stroke:${string}` | `group:${string}`;
+
+export function matchesPathScope(path: { stroke: string; groupId: string }, scope: PathScope): boolean {
+  if (scope === "all") return true;
+  if (scope.startsWith("stroke:")) return path.stroke === scope.slice(7);
+  return path.groupId === scope.slice(6);
+}
+
+export function restrictPathSelection(paths: { stroke: string; groupId: string }[], selected: Set<number>, scope: PathScope): Set<number> {
+  const next = new Set<number>();
+  for (const index of selected) {
+    if (paths[index] && matchesPathScope(paths[index], scope)) next.add(index);
+  }
+  return next.size === selected.size ? selected : next;
+}
