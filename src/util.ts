@@ -41,8 +41,7 @@ function extent(pointLists: Vec2[][]): [Vec2, Vec2] {
  *
  * Also centers the paths within the box.
  */
-function scaleToFit(pointLists: Vec2[][], targetMin: Vec2, targetMax: Vec2): Vec2[][] {
-  const [min, max] = extent(pointLists);
+function scaleToFitTransform(min: Vec2, max: Vec2, targetMin: Vec2, targetMax: Vec2): (point: Vec2) => Vec2 {
   const availWidthMm = targetMax.x - targetMin.x;
   const availHeightMm = targetMax.y - targetMin.y;
   const scaleFitX = availWidthMm / (max.x - min.x);
@@ -50,12 +49,19 @@ function scaleToFit(pointLists: Vec2[][], targetMin: Vec2, targetMax: Vec2): Vec
   const scale = Math.min(scaleFitX, scaleFitY);
   const targetCenter = vadd(targetMin, vmul(vsub(targetMax, targetMin), 0.5));
   const offset = vsub(targetCenter, vmul(vsub(max, min), scale * 0.5));
-  return pointLists.map((pl) => pl.map((p) => vadd(vmul(vsub(p, min), scale), offset)));
+  return (p) => vadd(vmul(vsub(p, min), scale), offset);
 }
 
 /** Scale a drawing to fill a piece of paper, with the given size and margins. */
 export function scaleToPaper(pointLists: Vec2[][], paperSize: PaperSize, marginMm: number): Vec2[][] {
-  return scaleToFit(pointLists, { x: marginMm, y: marginMm }, vsub(paperSize.size, { x: marginMm, y: marginMm }));
+  const [min, max] = extent(pointLists);
+  const transform = scaleToPaperTransform(min, max, paperSize, marginMm);
+  return pointLists.map((pl) => pl.map(transform));
+}
+
+/** Same fit arithmetic as scaleToPaper, reusable for a selected subset. */
+export function scaleToPaperTransform(min: Vec2, max: Vec2, paperSize: PaperSize, marginMm: number): (point: Vec2) => Vec2 {
+  return scaleToFitTransform(min, max, { x: marginMm, y: marginMm }, vsub(paperSize.size, { x: marginMm, y: marginMm }));
 }
 
 /**

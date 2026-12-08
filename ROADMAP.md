@@ -1,6 +1,6 @@
 # Whiteaxe roadmap
 
-Status: Phases 0–4 approved and merged. Phase 5 release candidate preparation and physical validation in progress.
+Status: Phases 0–5 approved and merged (PR #6). Phase 6 — Large SVG performance is the next priority. Plot Sessions follows.
 
 ## Phase 0 — Feasibility and scope
 
@@ -68,11 +68,19 @@ GATE 4: approved and merged. CI run 45696276956: 44 automated tests and 19 brows
 
 GATE 5: operator confirms real-world plotting accuracy and release readiness.
 
-## Phase 6 — Plot Sessions (planned, after Gate 5)
+## Phase 6 — Large SVG performance
 
-- 6A: save/load artwork, settings, custom pen assignments and the exact planned job locally.
-- 6B: persist confirmed ink completion and recover interrupted multicolor sessions without automatic motion.
-- 6C: investigate physically confirmed pen-up checkpoints, remaining-path preview and explicit safe restart inside a layer. A queued or transmitted motion is not a confirmed physical checkpoint; verify origin and paper alignment.
+- 6A: baseline browser benchmark, using reproducible SVGs of 2/10/50/100 MB with explicit independent path and point counts, including equal-point-count comparisons (1k×100, 10k×10, optional 50k×2), and optionally a local user SVG. Capture import/planning, layer toggles, preview switching, main-thread long tasks and renderer JS heap samples. No hardware commands.
+- 6B: profile redundant geometry transforms and hidden preview creation; cache placement without changing coordinates, then evaluate Canvas/worker-backed preview for dense artwork.
+- Operator-requested selection scope for Custom paths: constrain click, rectangle, and group selection to one color or SVG group without changing physical pen assignments.
+- 6C: profile flattening, worker cloning, path optimization and plan transfer; keep exact source paths and original planner behavior unless a separately approved optimization preserves output.
+- GATE 6: compare baseline and candidate on identical fixtures and settings, including a 50 MB local test on Ubuntu, with no silent simplification or selection regressions. Targets are empirical, not promises.
+
+## Phase 7 — Plot Sessions (planned, after Gate 6)
+
+- 7A: save/load artwork, settings, custom pen assignments and the exact planned job locally.
+- 7B: persist confirmed ink completion and recover interrupted multicolor sessions without automatic motion.
+- 7C: investigate physically confirmed pen-up checkpoints, remaining-path preview and explicit safe restart inside a layer. A queued or transmitted motion is not a confirmed physical checkpoint; verify origin and paper alignment.
 
 ## Deferred ideas
 

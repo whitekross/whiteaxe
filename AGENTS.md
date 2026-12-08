@@ -30,4 +30,4 @@ Whiteaxe is an incremental extension of Saxi for AxiDraw. Preserve existing work
 
 ## Current gate
 
-Phases 0–4 approved and merged (44 tests, 19 browser checks). Phase 5 release preparation and hardware validation are in progress. Do not claim release readiness or merge the candidate before operator approval.
+Phases 0–5 approved and merged (PR #6). Phase 6 is Large SVG performance; measure before optimizing, keep plotting geometry exact, and do not merge before operator approval. Plot Sessions moves to Phase 7.
