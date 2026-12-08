@@ -1,7 +1,8 @@
 import type { Path } from "flatten-svg";
-import { elideShorterThan, merge as joinNearbyPaths, reorder as sortPaths } from "optimize-paths";
+import { elideShorterThan, reorder as sortPaths } from "optimize-paths";
 import { Device, type Plan, type PlanOptions, plan } from "./planning.js";
 import { manualPlacementError, placeArtwork } from "./artwork.js";
+import { joinNearbyPaths } from "./join-paths.js";
 import { dedupPoints } from "./util.js";
 import { vmul } from "./vec.js";
 

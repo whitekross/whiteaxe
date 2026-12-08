@@ -42,6 +42,7 @@ jobs:
       - run: npm install --prefer-offline --no-audit  --no-fund --ignore-scripts
       - run: npm test
       - run: npm run build
+      - run: node tools/benchmark-join-paths.mjs
       - run: node cli.mjs --help
       - name: Build WebSerial variant
         run: npm run build:ui
