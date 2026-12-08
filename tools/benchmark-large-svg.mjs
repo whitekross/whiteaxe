@@ -75,7 +75,7 @@ try {
   page.setDefaultTimeout(timeout);
   page.on("pageerror", error => results.errors.push(error.message));
   page.on("console", message => {
-    if (/sorting paths|joining nearby paths|planning pen motions|posting to worker|deserializing|serializing/.test(message.text())) results.console.push(message.text());
+    if (/cached plan|sorting paths|joining nearby paths|planning pen motions|posting to worker|deserializing|serializing/.test(message.text())) results.console.push(message.text());
   });
   const cdp = await context.newCDPSession(page);
   await cdp.send("Performance.enable");
@@ -92,6 +92,7 @@ try {
   };
   const idle = async () => {
     await page.locator(".preview-loader").waitFor({ state: "hidden" });
+    await page.locator(".dense-preview:not([data-ready=true])").waitFor({ state: "hidden" });
     if (await page.locator(".placement-error").count()) throw new Error(await page.locator(".placement-error").first().innerText());
   };
   await page.goto(origin, { waitUntil: "domcontentloaded" });
@@ -100,12 +101,14 @@ try {
   await measure("importAndPlan", async () => {
     await page.locator('input[type="file"]').setInputFiles(source);
     await page.locator(".file-name").filter({ hasText: /\.svg/i }).waitFor();
-    await page.locator(".preview > svg:first-child path[data-source-index]").first().waitFor({ state: "attached" });
+    await page.locator(".preview > svg:first-child path[data-source-index], .dense-preview").first().waitFor({ state: "attached" });
     await idle();
     await page.waitForFunction(() => document.querySelector(".section-body__plot .duration strong")?.textContent !== "-");
   });
-  results.previewPaths = await page.locator(".preview > svg:first-child path[data-source-index]").count();
-  results.previewSourcePaths = await page.locator(".preview > svg:first-child path[data-source-index]").evaluateAll(paths => new Set(paths.map(p => p.dataset.sourceIndex)).size);
+  const canvas = page.locator(".dense-preview");
+  results.renderer = await canvas.count() ? "canvas" : "svg";
+  results.previewPaths = results.renderer === "canvas" ? Number(await canvas.getAttribute("data-path-count")) : await page.locator(".preview > svg:first-child path[data-source-index]").count();
+  results.previewSourcePaths = results.renderer === "canvas" ? null : await page.locator(".preview > svg:first-child path[data-source-index]").evaluateAll(paths => new Set(paths.map(p => p.dataset.sourceIndex)).size);
   const layer = page.locator(".layer-row input").first();
   if (await layer.count() && await page.locator(".layer-row input").count() > 1) {
     await measure("filterAndReplan", async () => { await layer.uncheck(); await idle(); });
